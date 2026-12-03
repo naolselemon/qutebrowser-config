@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+/config/*
+!/config/config.py
+!/config/centered_command.py
+!/config/omarchy_theme.py
+!/config/palette.toml
+!/config/pinned_tabs.py
+!/config/ui_chrome.py
+!/config/ui_downloads.py
+!/config/ui_motion.py
+!/config/ui_status.py
+!/config/ui_toasts.py
+!/config/web_theme.py
+!/config/website.css
+!/config/website.js
