@@ -1,0 +1,328 @@
+/* Omarchy palette, scoped site surfaces, and reading improvements only.
+   No layout changes on apps, media filters, hidden content, font overrides,
+   or page animation. The JS owner scopes rules; forced colors stay native. */
+@media screen and (forced-colors: none) {
+  html[data-zen-web] {
+    /* Base tokens come from omarchy_theme.py through the isolated-world owner. */
+    --zen-hover: color-mix(in srgb, var(--zen-bg) 85%, var(--zen-fg));
+    --zen-disabled: color-mix(in srgb, var(--zen-bg) 90%, var(--zen-fg));
+    --zen-disabled-fg: color-mix(in srgb, var(--zen-fg) 60%, var(--zen-bg));
+    --zen-border-muted: color-mix(in srgb, var(--zen-border) 50%, var(--zen-bg));
+    --zen-border-emphasis: color-mix(in srgb, var(--zen-border) 50%, var(--zen-fg));
+    --zen-danger-subtle: color-mix(in srgb, var(--zen-bg) 88%, var(--zen-red));
+    --zen-danger-num: color-mix(in srgb, var(--zen-bg) 80%, var(--zen-red));
+    --zen-danger-word: color-mix(in srgb, var(--zen-bg) 70%, var(--zen-red));
+    --zen-success-subtle: color-mix(in srgb, var(--zen-bg) 88%, var(--zen-green));
+    --zen-success-num: color-mix(in srgb, var(--zen-bg) 80%, var(--zen-green));
+    --zen-success-word: color-mix(in srgb, var(--zen-bg) 70%, var(--zen-green));
+    --zen-warning-subtle: color-mix(in srgb, var(--zen-bg) 88%, var(--zen-yellow));
+    --zen-done-subtle: color-mix(in srgb, var(--zen-bg) 88%, var(--zen-magenta));
+  }
+
+  /* These two non-layout details are the only changes on unrelated apps. */
+  html[data-zen-web] ::selection { background: var(--zen-selected) !important; color: var(--zen-selected-fg) !important; }
+  html[data-zen-web] :where(a[href], button, input, textarea, select, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--zen-link) !important;
+    outline-offset: 2px !important;
+    /* A contrasting backing keeps the ring visible on unrelated app surfaces;
+       neither layer replaces the control's validation/disabled border. */
+    box-shadow: 0 0 0 5px var(--zen-bg) !important;
+  }
+
+  html[data-zen-web]:not([data-zen-web="controls"]):not([data-zen-web="article"]) {
+    color-scheme: var(--zen-scheme);
+    scrollbar-color: var(--zen-border) var(--zen-bg);
+    background-color: var(--zen-bg) !important;
+    color: var(--zen-fg) !important;
+  }
+  html[data-zen-web]:not([data-zen-web="controls"]):not([data-zen-web="article"]) body {
+    background-color: var(--zen-bg) !important;
+    color: var(--zen-fg) !important;
+  }
+
+  /* GitHub: Primer tokens preserve primary/danger/disabled controls, labels,
+     diff backgrounds, syntax hues, and all product layout. No attribute flips. */
+  html[data-zen-web="github"], html[data-zen-web="github"] [data-color-mode] {
+    --bgColor-default: var(--zen-bg) !important;
+    --bgColor-muted: var(--zen-panel) !important;
+    --bgColor-inset: var(--zen-bg) !important;
+    --bgColor-emphasis: var(--zen-selected) !important;
+    --bgColor-neutral-muted: var(--zen-hover) !important;
+    --bgColor-disabled: var(--zen-disabled) !important;
+    --fgColor-default: var(--zen-fg) !important;
+    --fgColor-muted: var(--zen-muted) !important;
+    --fgColor-neutral: var(--zen-muted) !important;
+    --fgColor-disabled: var(--zen-disabled-fg) !important;
+    --fgColor-accent: var(--zen-link) !important;
+    --fgColor-link: var(--zen-link) !important;
+    --borderColor-default: var(--zen-border) !important;
+    --borderColor-muted: var(--zen-border-muted) !important;
+    --borderColor-emphasis: var(--zen-border-emphasis) !important;
+    --borderColor-accent-emphasis: var(--zen-link) !important;
+    --focus-outlineColor: var(--zen-link) !important;
+    --control-bgColor-rest: var(--zen-panel) !important;
+    --control-bgColor-hover: var(--zen-hover) !important;
+    --control-bgColor-active: var(--zen-selected) !important;
+    --control-bgColor-disabled: var(--zen-disabled) !important;
+    --button-default-bgColor-rest: var(--zen-panel) !important;
+    --button-default-bgColor-hover: var(--zen-hover) !important;
+    --button-default-bgColor-active: var(--zen-selected) !important;
+    --button-default-bgColor-selected: var(--zen-selected) !important;
+    --button-default-fgColor-rest: var(--zen-fg) !important;
+    --button-default-borderColor-rest: var(--zen-border) !important;
+    --button-invisible-bgColor-hover: var(--zen-hover) !important;
+    --button-invisible-bgColor-active: var(--zen-selected) !important;
+    --button-invisible-fgColor-rest: var(--zen-fg) !important;
+    --button-outline-bgColor-rest: var(--zen-panel) !important;
+    --button-outline-fgColor-rest: var(--zen-link) !important;
+    --overlay-bgColor: var(--zen-panel) !important;
+    --header-bgColor: var(--zen-panel) !important;
+    --header-fgColor-default: var(--zen-fg) !important;
+    --header-fgColor-logo: var(--zen-fg) !important;
+    --color-canvas-default: var(--zen-bg) !important;
+    --color-canvas-subtle: var(--zen-panel) !important;
+    --color-canvas-inset: var(--zen-bg) !important;
+    --color-fg-default: var(--zen-fg) !important;
+    --color-fg-muted: var(--zen-muted) !important;
+    --color-accent-fg: var(--zen-link) !important;
+    --color-border-default: var(--zen-border) !important;
+    --color-border-muted: var(--zen-border-muted) !important;
+    --color-prettylights-syntax-comment: var(--zen-muted) !important;
+    --color-prettylights-syntax-constant: var(--zen-cyan) !important;
+    --color-prettylights-syntax-entity: var(--zen-magenta) !important;
+    --color-prettylights-syntax-entity-tag: var(--zen-green) !important;
+    --color-prettylights-syntax-keyword: var(--zen-red) !important;
+    --color-prettylights-syntax-string: var(--zen-cyan) !important;
+    --color-prettylights-syntax-storage-modifier-import: var(--zen-fg) !important;
+    --color-prettylights-syntax-variable: var(--zen-yellow) !important;
+    --color-prettylights-syntax-brackethighlighter-unmatched: var(--zen-red) !important;
+    --color-prettylights-syntax-invalid-illegal-text: var(--zen-fg) !important;
+    --color-prettylights-syntax-invalid-illegal-bg: var(--zen-danger-word) !important;
+    --color-prettylights-syntax-markup-deleted-text: var(--zen-fg) !important;
+    --color-prettylights-syntax-markup-deleted-bg: var(--zen-danger-num) !important;
+    --color-prettylights-syntax-markup-inserted-text: var(--zen-fg) !important;
+    --color-prettylights-syntax-markup-inserted-bg: var(--zen-success-subtle) !important;
+    --fgColor-danger: var(--zen-red) !important;
+    --fgColor-attention: var(--zen-yellow) !important;
+    --fgColor-success: var(--zen-green) !important;
+    --fgColor-done: var(--zen-magenta) !important;
+    --bgColor-danger-muted: var(--zen-danger-subtle) !important;
+    --bgColor-success-muted: var(--zen-success-subtle) !important;
+    --bgColor-attention-muted: var(--zen-warning-subtle) !important;
+    --bgColor-done-muted: var(--zen-done-subtle) !important;
+    --diffBlob-addition-bgColor-line: var(--zen-success-subtle) !important;
+    --diffBlob-addition-bgColor-num: var(--zen-success-num) !important;
+    --diffBlob-addition-bgColor-word: var(--zen-success-word) !important;
+    --diffBlob-addition-fgColor-text: var(--zen-fg) !important;
+    --diffBlob-deletion-bgColor-line: var(--zen-danger-subtle) !important;
+    --diffBlob-deletion-bgColor-num: var(--zen-danger-num) !important;
+    --diffBlob-deletion-bgColor-word: var(--zen-danger-word) !important;
+    --diffBlob-deletion-fgColor-text: var(--zen-fg) !important;
+  }
+  html[data-zen-web="github"] .markdown-body { font-size: 17px; line-height: 1.75; }
+  html[data-zen-web="github"] .markdown-body :is(p, ul, ol) { margin-block: 0.8em; }
+  html[data-zen-web="github"] .markdown-body :is(pre, code),
+  html[data-zen-web="github"] :is(.blob-code, .react-code-text) { line-height: 1.6; }
+  html[data-zen-web="github"] .markdown-body pre { background-color: var(--zen-panel) !important; }
+
+  /* Search surfaces: stable landmarks plus existing semantic design tokens.
+     Google class names change often; no wildcard recolor of result descendants. */
+  html[data-zen-web="google"] :is(#search, #rcnt, #center_col, #appbar, #top_nav, #fbar, #gb) {
+    background-color: var(--zen-bg) !important; color: var(--zen-fg) !important;
+  }
+  html[data-zen-web="google"] :is(.RNNXgb, .aajZCb, .sfbg, .sfbgg) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg) !important;
+    border-color: var(--zen-border) !important;
+  }
+  html[data-zen-web="google"] :is(textarea[name="q"], input[name="q"]) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg) !important;
+    caret-color: var(--zen-link) !important;
+  }
+  /* Focus the complete search capsule, not a rectangle inside its text field. */
+  html[data-zen-web="google"] .RNNXgb:has(:focus-visible) {
+    outline: 2px solid var(--zen-link);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px var(--zen-bg);
+  }
+  html[data-zen-web="google"] .RNNXgb :is(textarea, input):focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+  }
+  html[data-zen-web="google"] :is(#search a:has(h3), #search h3) { color: var(--zen-link) !important; }
+  html[data-zen-web="google"] #search a:visited h3 { color: var(--zen-magenta) !important; }
+  html[data-zen-web="google"] :is(.VwiC3b, .yXK7lf, .IsZvec, .YrbPuc) { color: var(--zen-fg) !important; }
+  html[data-zen-web="google"] :is(#result-stats, #search cite, .MUxGbd, .VuuXrf) { color: var(--zen-muted) !important; }
+  html[data-zen-web="google"] :is(input[type="submit"], input[type="button"]) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg) !important; border-color: var(--zen-border) !important;
+  }
+
+  html[data-zen-web="duckduckgo"] {
+    --theme-col-bg-page: var(--zen-bg) !important;
+    --theme-col-bg-page-alt-1: var(--zen-panel) !important;
+    --theme-col-bg-page-alt-2: var(--zen-hover) !important;
+    --theme-col-bg-page-alt-3: var(--zen-hover) !important;
+    --theme-col-bg-header: var(--zen-bg) !important;
+    --theme-col-bg-card: var(--zen-panel) !important;
+    --theme-col-bg-card-header: var(--zen-panel) !important;
+    --theme-col-bg-search: var(--zen-panel) !important;
+    --theme-col-bg-modal: var(--zen-panel) !important;
+    --theme-col-bg-textarea: var(--zen-panel) !important;
+    --theme-col-bg-ui: var(--zen-panel) !important;
+    --theme-col-bg-ui-active: var(--zen-selected) !important;
+    --theme-col-border-ui: var(--zen-border) !important;
+    --theme-col-border-input-alternate: var(--zen-border) !important;
+    --theme-col-header-divider: var(--zen-border) !important;
+    --theme-col-separator: var(--zen-border) !important;
+    --theme-col-txt-title: var(--zen-link) !important;
+    --theme-col-txt-title-visited: var(--zen-magenta) !important;
+    --theme-col-txt-snippet: var(--zen-fg) !important;
+    --theme-col-txt-card: var(--zen-fg) !important;
+    --theme-col-txt-card-body: var(--zen-fg) !important;
+    --theme-col-txt-card-title: var(--zen-fg) !important;
+    --theme-col-txt-card-subtitle: var(--zen-muted) !important;
+    --theme-col-txt-tertiary: var(--zen-muted) !important;
+    --theme-col-txt-url: var(--zen-muted) !important;
+    --theme-col-txt-url-domain: var(--zen-muted) !important;
+    --theme-col-txt-url-path: var(--zen-muted) !important;
+    --theme-col-txt-header-link: var(--zen-muted) !important;
+    --theme-col-txt-header-link-hover: var(--zen-fg) !important;
+    --theme-col-txt-textarea: var(--zen-fg) !important;
+    --theme-col-txt-textarea-placeholder: var(--zen-muted) !important;
+    --theme-col-icon: var(--zen-muted) !important;
+    --theme-col-bg-button-secondary: var(--zen-hover) !important;
+    --theme-col-bg-button-secondary-hover: var(--zen-selected) !important;
+    --theme-col-bg-button-secondary-active: var(--zen-selected) !important;
+    --theme-col-txt-button-secondary: var(--zen-fg) !important;
+    --theme-col-error: var(--zen-red) !important;
+    --theme-col-success: var(--zen-green) !important;
+  }
+  html[data-zen-web="duckduckgo"] :is(.site-wrapper, .header-wrap, .header, .results, .results--main) {
+    background-color: var(--zen-bg) !important; color: var(--zen-fg) !important;
+  }
+  html[data-zen-web="duckduckgo"] :is(.search, .search__input, #search_form_input_homepage) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg) !important; border-color: var(--zen-border) !important;
+  }
+  html[data-zen-web="duckduckgo"] .result__a { color: var(--zen-link) !important; }
+  html[data-zen-web="duckduckgo"] .result__a:visited { color: var(--zen-magenta) !important; }
+  html[data-zen-web="duckduckgo"] .result__snippet { color: var(--zen-fg) !important; }
+  html[data-zen-web="duckduckgo"] .result__url { color: var(--zen-muted) !important; }
+  html[data-zen-web="duckduckgo"] .react-results--main > li > article {
+    background-color: transparent !important;
+  }
+  html[data-zen-web="duckduckgo"] .react-results--main > li > article:hover {
+    background-color: var(--zen-panel) !important;
+  }
+
+  /* YouTube: surfaces and inherited tokens only. Player controls, thumbnails,
+     recommendations, comments, live chat and the red brand stay intact. */
+  html[data-zen-web="youtube"] {
+    --yt-spec-base-background: var(--zen-bg) !important;
+    --yt-spec-raised-background: var(--zen-panel) !important;
+    --yt-spec-menu-background: var(--zen-panel) !important;
+    --yt-spec-general-background-a: var(--zen-bg) !important;
+    --yt-spec-general-background-b: var(--zen-panel) !important;
+    --yt-spec-general-background-c: var(--zen-bg) !important;
+    --yt-spec-brand-background-primary: var(--zen-bg) !important;
+    --yt-spec-brand-background-secondary: var(--zen-panel) !important;
+    --yt-spec-text-primary: var(--zen-fg) !important;
+    --yt-spec-text-secondary: var(--zen-muted) !important;
+    --yt-spec-text-disabled: var(--zen-disabled-fg) !important;
+    --yt-spec-icon-active-other: var(--zen-fg) !important;
+    --yt-spec-icon-inactive: var(--zen-muted) !important;
+    --yt-spec-call-to-action: var(--zen-link) !important;
+    --yt-spec-badge-chip-background: var(--zen-hover) !important;
+    --yt-spec-button-chip-background-hover: var(--zen-selected) !important;
+    --yt-spec-10-percent-layer: var(--zen-hover) !important;
+    --yt-spec-outline: var(--zen-border) !important;
+    --yt-searchbox-background: var(--zen-panel) !important;
+    --yt-searchbox-text-color: var(--zen-fg) !important;
+    --yt-searchbox-border-color: var(--zen-border) !important;
+    --yt-searchbox-legacy-button-color: var(--zen-hover) !important;
+    --yt-searchbox-legacy-button-border-color: var(--zen-border) !important;
+    --yt-searchbox-legacy-button-hover-color: var(--zen-selected) !important;
+  }
+  html[data-zen-web="youtube"] :is(ytd-app, ytd-page-manager, #home-container-skeleton, #guide-skeleton) {
+    background-color: var(--zen-bg) !important;
+  }
+  html[data-zen-web="youtube"] :is(ytd-masthead, ytd-mini-guide-renderer, #guide-content, ytd-multi-page-menu-renderer) {
+    background-color: var(--zen-panel) !important;
+  }
+
+  /* qutebrowser's published AsciiDoc structure; only reading sections narrow. */
+  html[data-zen-web="qute"] :is(#headline, #menu, #menu a, #footer, .listingblock) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg) !important;
+  }
+  html[data-zen-web="qute"] :is(.sect1, div.footnote) {
+    max-width: 82ch; padding-inline: clamp(1rem, 4vw, 2.5rem);
+    font-size: 17px; line-height: 1.75;
+  }
+  html[data-zen-web="qute"] :is(h1, h2, h3, h4, h5, h6, .hdlist1, #toctitle, .admonitionblock .title) {
+    color: var(--zen-fg) !important; border-color: var(--zen-border) !important;
+    line-height: 1.35;
+  }
+  html[data-zen-web="qute"] a { color: var(--zen-link) !important; }
+  html[data-zen-web="qute"] a:visited { color: var(--zen-magenta) !important; }
+  html[data-zen-web="qute"] :is(code, pre, .listingblock, .highlight) {
+    background-color: var(--zen-panel) !important; color: var(--zen-fg);
+    line-height: 1.6;
+  }
+  html[data-zen-web="qute"] :is(p, .ulist, .olist) { margin-block: 0.8em; }
+  html[data-zen-web="qute"] :is(#announcement, #menu > #announcement-button) {
+    background-color: var(--zen-selected) !important; color: var(--zen-fg) !important;
+  }
+  html[data-zen-web="qute"] .highlight :is(.c, .cm, .cp, .c1, .cs, .go) { color: var(--zen-muted) !important; }
+  html[data-zen-web="qute"] .highlight :is(.k, .kc, .kd, .kn, .kp, .kr, .kt, .o, .ow) { color: var(--zen-red) !important; }
+  html[data-zen-web="qute"] .highlight :is(.s, .s1, .s2, .sb, .sc, .sd, .se, .sh, .si, .sr, .ss, .sx) { color: var(--zen-cyan) !important; }
+  html[data-zen-web="qute"] .highlight :is(.nf, .nc, .nn, .nb, .bp, .nd, .ne, .no, .nv, .na) { color: var(--zen-magenta) !important; }
+  html[data-zen-web="qute"] .highlight :is(.m, .mf, .mh, .mi, .mo, .il, .gp, .gh, .gu) { color: var(--zen-yellow) !important; }
+  html[data-zen-web="qute"] .highlight :is(.gd, .gr, .err, .gt) { color: var(--zen-red) !important; }
+  html[data-zen-web="qute"] .highlight .gi { color: var(--zen-green) !important; }
+  html[data-zen-web="qute"] .highlight .hll { background-color: var(--zen-selected) !important; }
+
+  /* Generic longform: JS requires a single substantial article with a title
+     or article metadata, and rejects application/editor contexts. The rest of
+     the site keeps its brand/layout. Existing code palettes stay intact. */
+  html[data-zen-web="article"] [data-zen-reading] {
+    box-sizing: border-box;
+    max-inline-size: 80ch;
+    margin-inline: auto;
+    padding: clamp(1rem, 3vw, 2rem);
+    background-color: var(--zen-bg) !important;
+    color: var(--zen-fg) !important;
+    font-size: 18px;
+    line-height: 1.8;
+    color-scheme: var(--zen-scheme);
+    scrollbar-color: var(--zen-border) var(--zen-bg);
+  }
+  html[data-zen-web="article"] [data-zen-reading] :where(p, li, dt, dd, h1, h2, h3, h4, h5, h6):not(:where([data-zen-code] *, [role="alert"], [role="alert"] *, [aria-invalid="true"], [aria-invalid="true"] *, [class*="error"], [class*="error"] *, [class*="danger"], [class*="danger"] *, [class*="warning"], [class*="warning"] *, [class*="success"], [class*="success"] *, ins, ins *, del, del *)) {
+    color: var(--zen-fg);
+  }
+  html[data-zen-web="article"] [data-zen-reading] :where(h1, h2, h3, h4, h5, h6) {
+    line-height: 1.35;
+    margin-block: 1.4em 0.6em;
+  }
+  html[data-zen-web="article"] [data-zen-reading] :where(p, ul, ol) { margin-block: 0.9em; }
+  html[data-zen-web="article"] [data-zen-reading] :where(p, li, dt, dd):not(:where([data-zen-code], [data-zen-code] *, pre, pre *, code, code *, table, table *)) {
+    line-height: 1.8 !important;
+  }
+  html[data-zen-web="article"] [data-zen-reading] :where(a[href]:not([role="button"]):not([class*="button"]):not([class*="btn"])) {
+    color: var(--zen-link) !important;
+    text-decoration-thickness: 0.08em;
+    text-underline-offset: 0.18em;
+  }
+  html[data-zen-web="article"] [data-zen-reading] :where(a[href]:visited:not([role="button"]):not([class*="button"]):not([class*="btn"])) { color: var(--zen-magenta) !important; }
+  html[data-zen-web="article"] [data-zen-reading] :where(blockquote, figcaption) { color: var(--zen-muted); }
+  html[data-zen-web="article"] [data-zen-reading] :where(th, td) { border-color: var(--zen-border); }
+
+  /* Native field sizes, checked states, disabled states, and validation stay
+     intact. Only neutral fields in the reading surfaces receive these colors. */
+  html[data-zen-web="qute"] :where(input:not([type]), input[type="text"], input[type="search"], textarea, select):not(:disabled):not([aria-invalid="true"]):not(:user-invalid),
+  html[data-zen-web="article"] [data-zen-reading] :where(input:not([type]), input[type="text"], input[type="email"], input[type="search"], textarea, select):not(:disabled):not([aria-invalid="true"]):not(:user-invalid) {
+    background-color: var(--zen-panel) !important;
+    color: var(--zen-fg) !important;
+    border-color: var(--zen-border) !important;
+    caret-color: var(--zen-link);
+  }
+  html[data-zen-web="qute"] ::placeholder,
+  html[data-zen-web="article"] [data-zen-reading] ::placeholder { color: var(--zen-muted); opacity: 1; }
+}

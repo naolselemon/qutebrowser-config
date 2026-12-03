@@ -1,0 +1,15 @@
+#!/bin/bash
+# Send a reload to the default profile only; never launch the browser.
+exec /usr/bin/python3 - <<'PY'
+import argparse
+
+from qutebrowser.misc import ipc
+from qutebrowser.qt.core import QCoreApplication
+from qutebrowser.utils import standarddir
+
+app = QCoreApplication([])
+app.setApplicationName('qutebrowser')
+standarddir._init_runtime(argparse.Namespace(basedir=None))
+ipc.send_to_running_instance(ipc._get_socketname(None),
+                             [':config-source omarchy_theme.py'], 'tab-silent')
+PY
