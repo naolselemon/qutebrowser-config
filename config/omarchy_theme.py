@@ -167,7 +167,8 @@ _apply_scheme()
 for _window in tuple(objreg.window_registry.values()):
     for _name in ('_zen_chrome_retheme', '_zen_status_retheme',
                   '_zen_command_retheme', '_zen_web_retheme', '_zen_toast_retheme',
-                  '_zen_download_retheme', '_zen_glance_retheme'):
+                  '_zen_download_retheme', '_zen_glance_retheme', '_zen_spaces_retheme',
+                  '_zen_splits_retheme'):
         _refresh = getattr(MainWindow, _name, None)
         if _refresh is not None:
             _refresh(_window)
