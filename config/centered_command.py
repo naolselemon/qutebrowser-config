@@ -54,6 +54,7 @@ _SHORT_CHIPS = {'DuckDuckGo': 'DDG', 'Background tab': 'BG tab',
                 'New window': 'Window', 'Private window': 'Private'}
 _INSET = 10
 _RESULT_GAP = 8
+_FOOTER_HEIGHT = 37
 
 
 def _route(text, tab):
@@ -819,6 +820,91 @@ def _install_find_lens(panel):
     panel._update_chips(panel.width())
 
 
+class _CommandFooter(QFrame):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.setObjectName('command-deck-footer')
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedHeight(_FOOTER_HEIGHT)
+        self._mode = QLabel('COMMAND', self)
+        self._mode.setAccessibleName('Command mode')
+        font = QFont(panel._command.font())
+        font.setPixelSize(11)
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
+        self._mode.setFont(font)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(13, 0, 13, 0)
+        row.setSpacing(12)
+        row.addWidget(self._mode)
+        row.addStretch(1)
+        self._hints = []
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
+        font.setWeight(QFont.Weight.Normal)
+        for key, action in (('Tab', 'Select'), ('Enter', 'Run'), ('Esc', 'Close')):
+            group = QFrame(self)
+            layout = QHBoxLayout(group)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(5)
+            cap = QLabel(key, group)
+            cap.setObjectName('command-deck-key')
+            hint = QLabel(action, group)
+            hint.setObjectName('command-deck-key-action')
+            for label in (cap, hint):
+                label.setFont(font)
+                layout.addWidget(label)
+            self._hints.append(group)
+            row.addWidget(group, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.hide()
+
+    def refresh_theme(self, palette, base):
+        self.setStyleSheet(f'''
+            QFrame#command-deck-footer {{
+                background: {base}; border-top: 1px solid {palette['muted']};
+                border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;
+            }}
+            QLabel#command-deck-key {{
+                color: {palette['foreground']}; background: {palette['background']};
+                border: 1px solid {palette['muted']}; border-radius: 4px;
+                padding: 2px 5px;
+            }}
+            QLabel#command-deck-key-action {{ color: {palette['foreground']}; }}
+        ''')
+        tone = palette['foreground'] if palette['mode'] == 'light' else palette['accent']
+        self._mode.setStyleSheet(f'color: {tone}')
+        self._accent = QColor(palette['accent'])
+
+    def fit(self, width, has_results):
+        row = self.layout()
+        margins = row.contentsMargins()
+        free = width - margins.left() - margins.right() - self._mode.sizeHint().width()
+        # Always give the exit hint first claim on a narrow footer.
+        for index in (2, 1, 0):
+            group = self._hints[index]
+            needed = group.sizeHint().width() + row.spacing()
+            shown = (index != 0 or has_results) and free >= needed
+            group.setVisible(shown)
+            if shown:
+                free -= needed
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(QPen(self._accent))
+        left = self.layout().contentsMargins().left()
+        painter.drawLine(left, 0, left + self._mode.sizeHint().width(), 0)
+        painter.end()
+
+
+def _attach_command_footer(panel):
+    if not hasattr(panel, '_footer'):
+        panel._footer = _CommandFooter(panel)
+    # Reuse the native editor and completion on config-source.
+    panel._timer.timeout.disconnect(panel._reposition)
+    panel._reposition = CenteredCommandBar._reposition.__get__(panel)
+    panel._timer.timeout.connect(panel._reposition)
+
+
 class CenteredCommandBar(QFrame):
     def __init__(self, window, previous=None):
         super().__init__(window)
@@ -866,6 +952,7 @@ class CenteredCommandBar(QFrame):
         self._marker.setFixedSize(2, 17)
         self._engine = self._chip('command-deck-engine')
         self._destination = self._chip('command-deck-destination')
+        self._footer = _CommandFooter(self)
         self._route = ('', '')
         self._route_text = ''
         command_font = self._command.font()
@@ -985,6 +1072,7 @@ class CenteredCommandBar(QFrame):
                 selection-color: {selected_fg};
             }}
         ''')
+        self._footer.refresh_theme(palette, base)
         self.update()
         self._completion.viewport().update()
         self._schedule()
@@ -1005,6 +1093,7 @@ class CenteredCommandBar(QFrame):
     def _update_route(self, *_args):
         tab = self._window.tabbed_browser.widget.currentWidget()
         self._route_text = self._command.text()
+        self._schedule()
         self._route = _route(self._route_text, tab)
         engine, destination = self._route
         self._engine.setAccessibleName(engine)
@@ -1065,17 +1154,26 @@ class CenteredCommandBar(QFrame):
         width = min(760, max(1, anchor.width() - 28))
         row_height = max(49, self._command.fontMetrics().height() + 22)
         head_height = row_height + 2 * _INSET
-        # Position only the input row. The native list grows downward independently.
+        # Only the head sets the anchor. Results and the footer grow beneath it.
         top = max(0, min(anchor.height() * 38 // 100 - head_height // 2,
                          anchor.height() - head_height))
+        available = max(0, anchor.height() - top - head_height)
+        footer_height = (_FOOTER_HEIGHT if self._command.prefix() == ':'
+                         and width >= 96 and available >= _FOOTER_HEIGHT else 0)
+        self._footer.setVisible(bool(footer_height))
         self._input_row.setFixedHeight(row_height)
         completion_height = 0
         if not self._completion.isHidden():
-            available = max(0, anchor.height() - top - head_height - _RESULT_GAP - 10)
+            available = max(0, available - footer_height - _RESULT_GAP - 10)
             completion_height = min(self._completion.sizeHint().height(), available)
         self._completion.setFixedHeight(completion_height)
         self.layout().setSpacing(_RESULT_GAP if completion_height else 0)
-        height = head_height + (completion_height + _RESULT_GAP if completion_height else 0)
+        self.layout().setContentsMargins(_INSET, _INSET, _INSET, _INSET + footer_height)
+        height = head_height + footer_height + (completion_height + _RESULT_GAP if completion_height else 0)
+        if footer_height:
+            model = self._completion.model()
+            self._footer.fit(width - 2, bool(completion_height and model is not None and model.count()))
+            self._footer.setGeometry(1, height - footer_height - 1, width - 2, footer_height)
         self._update_chips(width)
         self.setGeometry(origin.x() + (anchor.width() - width) // 2, origin.y() + top,
                          width, height)
@@ -1095,6 +1193,7 @@ def _install(window):
     panel = window.findChild(QFrame, 'centered-command-panel')
     if panel is not None and hasattr(panel, '_input_row'):
         # Existing widgets retain their search and native editing connections.
+        _attach_command_footer(panel)
         panel.refresh_theme = CenteredCommandBar.refresh_theme.__get__(panel)
         badge = window.status.cmd._google_badge
         badge.refresh_theme = GoogleBadge.refresh_theme.__get__(badge)

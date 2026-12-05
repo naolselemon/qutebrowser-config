@@ -59,12 +59,12 @@ config.source('omarchy_theme.py')
 # The switch lasts for this session and survives :config-source.
 # Website targets: GitHub, Google, DuckDuckGo, YouTube, qutebrowser docs, and articles.
 # Charging progress follows real page loads and the desktop animation preference.
+config.source('ui_motion.py')
 config.source('ui_chrome.py')
 config.source('ui_status.py')
 config.source('web_theme.py')
 config.source('pinned_tabs.py')
 config.source('centered_command.py')
-config.source('ui_motion.py')
 config.source('ui_toasts.py')
 config.source('ui_downloads.py')
 config.bind(',d', 'zen-toggle-downloads')
