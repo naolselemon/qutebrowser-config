@@ -18,7 +18,7 @@ from qutebrowser.utils import message, objreg
 IDLE_MS = 30 * 60 * 1000
 _DISCARDED = QWebEnginePage.LifecycleState.Discarded
 _LAYOUT_KEY = 'zen-workspace'
-_LAYOUT_PARTS = ('spaces',)
+_LAYOUT_PARTS = ('spaces', 'splits')  # Restore folder membership before pairing.
 
 
 def _saved_entry(data):
