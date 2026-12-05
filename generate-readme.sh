@@ -70,6 +70,8 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 ### Spaces and subfolders
 
+Scroll the sidebar to slide folders and regular tabs under the **Spaces** line. Loose pins stay put; when the shelf fills, use its arrows to see more pins.
+
 | Command | Action |
 | :--- | :--- |
 | `:space-create Work/Docs` | Create `Docs` inside `Work`, including missing parents. Use `:space-create Work` for a top-level folder. |
