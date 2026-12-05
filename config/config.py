@@ -29,6 +29,7 @@ c.window.transparent = True
 # A left sidebar that appears during tab switches, then gives the page room.
 c.tabs.position = 'left'
 c.tabs.width = 186
+c.tabs.favicons.scale = 0.95
 c.tabs.show = 'switching'
 c.tabs.show_switching_delay = 1200
 c.tabs.padding = {'top': 8, 'bottom': 8, 'left': 10, 'right': 10}
@@ -68,6 +69,7 @@ config.source('research_trails.py')
 config.source('glance_panel.py')
 config.source('glance_page.py')
 config.source('link_glance.py')
+config.source('tab_spaces.py')
 config.source('centered_command.py')
 config.source('ui_toasts.py')
 config.source('ui_downloads.py')

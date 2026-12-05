@@ -185,7 +185,7 @@ def _switchboard_tabs(*, info=None):
                 ('Current', window_id == info.win_id and tab is tabs.currentWidget()),
             ) if show)
             results[identity] = _TabResult(
-                title, _tab_location(url), tabs.tabBar().tabIcon(index),
+                title, _tab_location(url), MainWindow._zen_tab_logo(tab, tabs.tabIcon(index)),
                 MainWindow._zen_tab_is_sleeping(tab), badges,
             )
         if info is not None and category.name != 'Windows':
@@ -447,11 +447,10 @@ def _draw_tab_result(painter, rect, data, panel, font, *, child_below=False):
         painter.drawEllipse(tile)
         if data.icon is not None and not data.icon.isNull():
             data.icon.paint(painter, QRect(round(tile.center().x() - 8), round(y - 8), 16, 16))
-        else:
-            initial = data.glyph or data.title[:1].upper()
+        elif data.glyph:
             painter.setFont(font)
             painter.setPen(foreground)
-            painter.drawText(tile, int(Qt.AlignmentFlag.AlignCenter), initial)
+            painter.drawText(tile, int(Qt.AlignmentFlag.AlignCenter), data.glyph)
         left = tile.right() + 10
     right = rect.right() - 16
     detail_font = QFont(font)
@@ -1289,7 +1288,8 @@ def _install(window):
     if apply_scheme is not None:
         apply_scheme()
     for name in ('_zen_chrome_install', '_zen_status_install', '_zen_web_install',
-                 '_pinned_tabs_install', '_zen_trails_install', '_zen_download_install'):
+                 '_pinned_tabs_install', '_zen_trails_install', '_zen_spaces_install',
+                 '_zen_splits_install', '_zen_download_install'):
         install = getattr(MainWindow, name, None)
         if install is not None:
             install(window)
