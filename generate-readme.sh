@@ -26,7 +26,7 @@ cd qutebrowser-config
 
 qute="${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser"
 { [ ! -d "$qute" ] || cp -a -- "$qute" "$qute.backup-$(date +%Y%m%d-%H%M%S)"; } &&
-  mkdir -p -- "$qute" && cp -- config/* "$qute/"
+  mkdir -p -- "$qute/" && cp -R -- config/* "$qute/"
 ```
 
 Launch `qutebrowser`. To update, run `git pull` in the clone, copy the files again, then restart qutebrowser. Your bookmarks, history, cookies, and sessions aren’t part of this repository.
