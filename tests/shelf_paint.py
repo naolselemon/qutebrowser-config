@@ -146,14 +146,15 @@ def exercise():
                 matches(frame, strip(labels['Gap']), strip(labels['End']), cells[2])
 
         # Add empty headings ahead of the group so even a compositor minimum
-        # window size cannot fit the shelf. Native selection scrolls the group
-        # into view; its last tile now occupies different widget coordinates.
+        # window size cannot fit the shelf. Selecting the last tile must
+        # bring the complete tile back inside the visible rail.
         old_y = cells[-1].top()
         extra = [{'name': f'File {n}', 'tabs': []} for n in range(18)]
         spaces.restore(records[:2] + extra + records[2:], pages)
         window.resize(900, 340)
         tabs.setCurrentWidget(group[-1])
-        until(lambda: bar.tabRect(0).top() < 0 and bar.rect().contains(tiles()[-1]), 'Native shelf did not scroll')
+        until(lambda: bar.rect().contains(tiles()[-1]) and tiles()[-1].top() != old_y,
+              'Selected shelf tile was not revealed')
         frame, labels = full_frame()
         last = tiles()[-1]
         assert last.top() != old_y and last.contains(labels['07'])
