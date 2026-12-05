@@ -48,6 +48,8 @@ class _Spaces(QObject):
         self.first = self.last = -1
         self.pin_total = 0
         self.loose_total = 0
+        self.loose_rows = 0
+        self.visible_indices = ()  # Includes zero-height folded bands, but not hidden split mates.
         self.folded_rows = set()
         self.grid = {}  # Native index -> the (at most three) members sharing its visual row.
         self.paint_rows = []  # (Shared grid row, first visible pin ordinal), in native order.
@@ -124,7 +126,9 @@ class _Spaces(QObject):
         grid, row = {}, []
         paint_rows = []
         group = None
-        first = last = first_visible = -1
+        visible_indices = []
+        loose_rows = 0
+        first = last = -1
         total = loose = 0
         visible_pins = 0
         for i in range(self.tabs.count()):
@@ -132,8 +136,8 @@ class _Spaces(QObject):
             if tab is None:
                 continue
             visible = self.bar.isTabVisible(i)
-            if visible and first_visible < 0:
-                first_visible = i
+            if visible:
+                visible_indices.append(i)
             if not tab.data.pinned:
                 continue
             total += 1
@@ -155,6 +159,8 @@ class _Spaces(QObject):
                     group = name
                     if not row:
                         paint_rows.append((row, visible_pins))
+                        if name is None:
+                            loose_rows += 1
                     row.append(i)
                     grid[i] = row
                 if first < 0:
@@ -175,11 +181,13 @@ class _Spaces(QObject):
             if name in heads:
                 before[heads[name]] = tuple(pending)
                 pending.clear()
-        if first < 0 and self.names and first_visible >= 0:
+        if first < 0 and self.names and visible_indices:
             # No pins yet: reserve a shelf above (not instead of) the first tab.
-            first = last = first_visible
+            first = last = visible_indices[0]
             before[first] = tuple(pending)
             pending.clear()
+        self.visible_indices = tuple(visible_indices)
+        self.loose_rows = loose_rows
         layout = (first, last, total, loose, before, tuple(pending), folded, grid, columns)
         if layout != (self.first, self.last, self.pin_total, self.loose_total, self.before,
                       self.after, self.folded_rows, self.grid, self.columns):
@@ -189,6 +197,9 @@ class _Spaces(QObject):
             self.header_anchors = tuple(sorted(before))
             self.bar.refresh()
             self.bar.update()
+        viewport = getattr(self.bar, '_zen_rail_viewport', None)
+        if viewport is not None:
+            viewport.refresh_layout()
 
     def name_of(self, tab):
         return self.members.get(tab) if tab.data.pinned else None
