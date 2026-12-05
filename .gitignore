@@ -13,6 +13,7 @@ __pycache__/
 !/config/glance_page.py
 !/config/link_glance.py
 !/config/ui_chrome.py
+!/config/rail_viewport.py
 !/config/hover_sidebar.py
 !/config/tab-logos/
 /config/tab-logos/*

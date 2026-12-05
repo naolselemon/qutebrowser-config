@@ -61,6 +61,7 @@ config.source('omarchy_theme.py')
 # Website targets: GitHub, Google, DuckDuckGo, YouTube, qutebrowser docs, and articles.
 # Charging progress follows real page loads and the desktop animation preference.
 config.source('ui_motion.py')
+config.source('rail_viewport.py')
 config.source('ui_chrome.py')
 config.source('hover_sidebar.py')
 config.source('ui_status.py')

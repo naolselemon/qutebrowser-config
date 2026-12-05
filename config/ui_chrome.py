@@ -20,11 +20,11 @@ from qutebrowser.qt.core import (
     QVariantAnimation, Qt,
 )
 from qutebrowser.qt.gui import (
-    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPaintEvent, QPainter,
-    QIcon, QPainterPath, QPen, QPixmap, QRegion,
+    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPalette,
+    QIcon, QPainterPath, QPen, QPixmap,
     QTextLayout, QTextOption,
 )
-from qutebrowser.qt.widgets import QStyle, QStyleOptionTab, QTabBar, QTabWidget, QToolButton, QToolTip, QWidget
+from qutebrowser.qt.widgets import QStyle, QStyleOptionTab, QTabBar, QTabWidget, QToolTip, QWidget
 from qutebrowser.utils import objreg
 
 
@@ -272,13 +272,9 @@ def _draw_tab_rail(option, layouts, painter):
     painter.restore()
 
 
-_LOOSE_TOP = 6
-_SHELF_TAIL = 17
-_PIN_GAP = 9
-_PIN_HEIGHT = 41
+(_LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT,
+ _SPACES_HEADER, _FOLDER_HEADER) = MainWindow._zen_rail_metrics
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
-_SPACES_HEADER = 42
-_FOLDER_HEADER = 31
 
 
 def _pin_count(bar):
@@ -348,30 +344,66 @@ def _pin_cell(band, y, col, columns):
     return QRect(band.left() + inset + x, y, max(0, width), _PIN_HEIGHT)
 
 
+def _viewport(bar):
+    if bar.vertical and hasattr(getattr(bar, '_zen_spaces', None), 'visible_indices'):
+        return getattr(bar, '_zen_rail_viewport', None)
+
+
+def _body_band(view, index):
+    return view.band(index).translated(0, -view.body_shift())
+
+
 def _rail_row(bar, index):
     if not 0 <= index < bar.count() or not bar.isTabVisible(index):
         return QRect()
     if not bar.vertical:
         return bar.tabRect(index)
+    view = _viewport(bar)
     if bar._tab_pinned(index):
         spaces = getattr(bar, '_zen_spaces', None)
         if index in getattr(spaces, 'folded_rows', ()):
             return QRect()
         row = getattr(spaces, 'grid', {}).get(index)
         anchor, col = (row[0], row.index(index)) if row else (index, 0)
-        band = bar.tabRect(anchor)
+        if view is None:
+            band = bar.tabRect(anchor)
+        elif anchor < spaces.loose_total:
+            if not view.loose_visible(anchor):
+                return QRect()
+            band = view.band(anchor).translated(0, -view.loose_shift())
+        else:
+            band = _body_band(view, anchor)
         return _pin_cell(band, band.top() + _shelf_padding(bar, anchor)[0] + 2,
                          col, getattr(spaces, 'columns', 3))
     top, bottom = _shelf_padding(bar, index)
-    return bar.tabRect(index).adjusted(0, top, 0, -bottom)
+    band = _body_band(view, index) if view else bar.tabRect(index)
+    return band.adjusted(0, top, 0, -bottom)
+
+
+def _band_at(bar, pos):
+    view = _viewport(bar)
+    if view is None:
+        return bar.tabAt(pos)
+    if not bar.rect().contains(pos):
+        return -1
+    fixed = pos.y() < view.boundary()
+    y = pos.y() + (view.loose_shift() if fixed else view.body_shift())
+    indices = bar._zen_spaces.visible_indices
+    n = bisect_left(indices, y, key=lambda i: view.band(i).bottom())
+    if n < len(indices) and view.band(indices[n]).top() <= y:
+        return indices[n]
+    return -1
 
 
 def _rail_index(bar, pos):
     """Resolve a point to a tab, never to the native band behind a gutter."""
-    native = bar.tabAt(pos)
+    native = _band_at(bar, pos)
     if native < 0 or not bar.vertical:
         return native
     spaces = getattr(bar, '_zen_spaces', None)
+    view = _viewport(bar)
+    if view and (native < spaces.loose_total) != (pos.y() < view.boundary()):
+        return -1
     for index in getattr(spaces, 'grid', {}).get(native, (native,)):
         if _rail_row(bar, index).contains(pos):
             return index
@@ -447,10 +479,8 @@ def _tab_style_option(bar, option, index):
         tab = bar._tab_widget().widget(index)
         if tab is not None and tab.data.should_show_icon():
             option.icon = _tab_logo(tab, option.icon)
-    spaces = getattr(bar, '_zen_spaces', None)
-    if bar.vertical and spaces is not None and not spaces.pin_total and index >= 0 and index == spaces.first:
-        top, _ = _shelf_padding(bar, index)
-        option.rect = option.rect.adjusted(0, top, 0, 0)
+    if index >= 0 and _viewport(bar) and not bar._tab_pinned(index):
+        option.rect = _rail_row(bar, index)
 
 
 def _tint(color, alpha):
@@ -461,6 +491,12 @@ def _tint(color, alpha):
 
 def _folder_lines(bar, spaces, top, bottom):
     """Only headers intersecting this vertical interval, in live bar coordinates."""
+    view = _viewport(bar)
+    if view is None:
+        return
+    top = max(top, view.boundary())
+    if top > bottom:
+        return
     def lines(entries, rect, y):
         first = max(0, (top - y) // _FOLDER_HEADER)
         stop = min(len(entries), (bottom - y) // _FOLDER_HEADER + 1)
@@ -475,17 +511,17 @@ def _folder_lines(bar, spaces, top, bottom):
         return rect.top() + (_SPACES_HEADER if index == first_anchor else 0)
 
     def end(index):
-        return start(index, bar.tabRect(index)) + _FOLDER_HEADER * len(spaces.before[index])
+        return start(index, _body_band(view, index)) + _FOLDER_HEADER * len(spaces.before[index])
 
     for n in range(bisect_right(anchors, top, key=end), len(anchors)):
         index = anchors[n]
-        rect = bar.tabRect(index)
+        rect = _body_band(view, index)
         y = start(index, rect)
         if y > bottom:
             break
         yield from lines(spaces.before[index], rect, y)
     if spaces.after and spaces.last >= 0:
-        rect = bar.tabRect(spaces.last)
+        rect = _body_band(view, spaces.last)
         yield from lines(spaces.after, rect, rect.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after))
 
 
@@ -641,76 +677,109 @@ def _draw_cabinet(p, area, count, palette, accent, foreground, small_font):
     p.restore()
 
 
-def _damage_tiles(bar, spaces, count, damage):
-    if spaces is None:  # Before the window's space layout is installed.
-        ordinal = 0
-        for index in range(count):
-            if bar.isTabVisible(index):
-                ordinal += 1
-                yield index, ordinal, _rail_row(bar, index)
-        return
-
+def _damage_tiles(bar, spaces, view, damage, start, stop, shift):
+    """Binary search one monotone slice: loose pins or the scrollable folder tiles."""
     rows = spaces.paint_rows
-    # Search row anchors, not native tab indices: hidden split mates and folded
-    # pins have no tile, and one visual row can span three native scroll bands.
-    def row_top(entry):
-        anchor = entry[0][0]
-        return bar.tabRect(anchor).top() + _shelf_padding(bar, anchor)[0] + 2
 
-    start = bisect_left(rows, damage.top() - _PIN_HEIGHT + 1, key=row_top)
-    for n in range(start, len(rows)):
+    def tile_top(entry):
+        anchor = entry[0][0]
+        return view.band(anchor).top() + _shelf_padding(bar, anchor)[0] + 2 - shift
+
+    start = bisect_left(rows, damage.top() - _PIN_HEIGHT + 1, start, stop, key=tile_top)
+    for n in range(start, stop):
         members, ordinal = rows[n]
-        anchor = members[0]
-        band = bar.tabRect(anchor)
-        y = band.top() + _shelf_padding(bar, anchor)[0] + 2
+        y = tile_top(rows[n])
         if y > damage.bottom():
             break
+        band = view.band(members[0])
         for col, index in enumerate(members):
             yield index, ordinal + col, _pin_cell(band, y, col, spaces.columns)
 
 
+def _paint_regular(painter, bar, spaces, view, region, pointer):
+    indices = spaces.visible_indices
+    damage = region.boundingRect()
+    shift = view.body_shift()
+    # Hidden split partners have no band. Start at the first damaged regular
+    # band rather than walking the entire tab list on each animation frame.
+    start = bisect_left(indices, spaces.pin_total)
+    start = bisect_left(indices, damage.top() + shift, start, key=lambda i: view.band(i).bottom())
+    for n in range(start, len(indices)):
+        i = indices[n]
+        if not 0 <= i < bar.count():
+            break  # Qt removed a row ahead of the queued regroup.
+        rect = _rail_row(bar, i)
+        if rect.top() > damage.bottom():
+            break
+        if rect.isEmpty() or not region.intersects(rect) or bar._tab_pinned(i):
+            continue
+        opt = QStyleOptionTab()
+        bar.initStyleOption(opt, i)
+        opt.state &= ~QStyle.StateFlag.State_MouseOver
+        if pointer is not None and rect.contains(pointer) and pointer.y() >= view.boundary():
+            opt.state |= QStyle.StateFlag.State_MouseOver
+        key = 'colors.tabs.' + ('selected.' if i == bar.currentIndex() else '')
+        key += 'odd' if (i + 1) % 2 else 'even'
+        opt.palette.setColor(QPalette.ColorRole.Window, runtime_config.cache[key + '.bg'])
+        opt.palette.setColor(QPalette.ColorRole.WindowText, runtime_config.cache[key + '.fg'])
+        opt.palette.setColor(QPalette.ColorRole.Base, bar.tab_indicator_color(i))
+        bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
+
+
 def _paint_tabs(bar, event):
-    spaces = getattr(bar, '_zen_spaces', None)
-    if spaces is None:
-        count = _pin_count(bar) if bar.vertical else 0
-        first, last = 0, count - 1
-    else:
-        count, first, last = spaces.pin_total, spaces.first, spaces.last
-    if not bar.vertical or not 0 <= first <= last < bar.count():
+    view = _viewport(bar)
+    if view is None:
         _paint_tabs._rounded_original(bar, event)
         return
-
-    bounds = bar.tabRect(first).united(bar.tabRect(last))
-    if not count:
-        bounds.setHeight(_shelf_padding(bar, first)[0])
+    spaces = bar._zen_spaces
     region = event.region()
-    normal = region.subtracted(QRegion(bounds))
-    if not normal.isEmpty():
-        _paint_tabs._rounded_original(bar, QPaintEvent(normal))
-    if not region.intersects(bounds):
-        return
-
+    boundary = view.boundary()
+    body = region.intersected(QRect(0, boundary, bar.width(), max(0, bar.height() - boundary)))
+    fixed = region.intersected(QRect(0, 0, bar.width(), boundary))
     palette = MainWindow._zen_theme_palette
-    accent = QColor(palette['accent'])
-    foreground = QColor(palette['foreground'])
+    accent, foreground = QColor(palette['accent']), QColor(palette['foreground'])
     painter = QPainter(bar)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-    if spaces is not None and spaces.names:
+    pointer = bar.mapFromGlobal(QCursor.pos()) if bar.underMouse() else None
+    if spaces.names and 0 <= spaces.last < bar.count():
         small_font = QFont(painter.font())
         small_font.setPixelSize(11)
-        if spaces.before:
-            divider = bar.tabRect(next(iter(spaces.before))).top()
-        else:
-            divider = (bounds.bottom() + 1 - _SHELF_TAIL
-                       - _FOLDER_HEADER * len(spaces.after) - _SPACES_HEADER)
-        cabinet = QRectF(bounds)
-        cabinet.setTop(divider)
+        last = _body_band(view, spaces.last)
+        end = (last.bottom() + 1 if spaces.pin_total else
+               last.top() + _shelf_padding(bar, spaces.last)[0])
+        top = view.cabinet_top()
+        # Clip the cabinet's moving lower edge, not the title or underline.
+        painter.save()
+        painter.setClipRect(QRect(0, top, bar.width(), max(boundary, end) - top))
+        cabinet = QRectF(0, top, bar.width(), max(_SPACES_HEADER + 14, end - top))
         _draw_cabinet(painter, cabinet.adjusted(7.5, 5.5, -7.5, -8.5),
                       len(spaces.names), palette, accent, foreground, small_font)
-        _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
+        painter.restore()
+    if not body.isEmpty():
+        painter.setClipRegion(body)
+        _paint_regular(painter, bar, spaces, view, body, pointer)
+        if spaces.names:
+            small_font = QFont(bar.font())
+            small_font.setPixelSize(11)
+            _paint_folders(painter, bar, body, spaces, accent, foreground, small_font)
+        _paint_tiles(painter, bar, spaces, view, body, pointer, accent, foreground,
+                     spaces.loose_rows, len(spaces.paint_rows), view.body_shift())
+        if spaces.names and view.offset and body.boundingRect().top() < boundary + 5:
+            seam = QLinearGradient(0, boundary, 0, boundary + 5)
+            paper = QColor(palette['lighter_background'])
+            seam.setColorAt(0, _tint(paper, .75 * min(1, view.offset / 8)))
+            seam.setColorAt(1, _tint(paper, 0))
+            painter.fillRect(QRect(0, boundary, bar.width(), 5), seam)
+    if not fixed.isEmpty():
+        painter.setClipRegion(fixed)
+        _paint_tiles(painter, bar, spaces, view, fixed, pointer, accent, foreground,
+                     *view.loose_range(), view.loose_shift())
+    painter.end()
 
-    pointer = bar.mapFromGlobal(QCursor.pos()) if bar.underMouse() else None
+
+def _paint_tiles(painter, bar, spaces, view, region, pointer, accent, foreground, start, stop, shift):
+    if start >= stop:
+        return
     icons = qconfig.get('tabs.favicons.show') != 'never'
     target = _backtrack_tab(bar)
     if target is not None and not target.data.pinned:
@@ -721,15 +790,16 @@ def _paint_tabs(bar, event):
     number_font.setPixelSize(_TAB_NUMBER_PX)
     number_font.setWeight(QFont.Weight.Medium)
     painter.setFont(number_font)
-    for index, ordinal_index, row in _damage_tiles(bar, spaces, count, event.rect()):
+    for index, ordinal_index, row in _damage_tiles(bar, spaces, view, region.boundingRect(), start, stop, shift):
         previous = target is not None and tabs.widget(index) is target and index != current
         # The backtrack notch projects just past the tile's right edge.
         if not region.intersects(row.adjusted(0, 0, 3, 0) if previous else row):
             continue
-        if not bar.isTabVisible(index) or not bar._tab_pinned(index):
+        if index >= bar.count() or not bar.isTabVisible(index) or not bar._tab_pinned(index):
             continue  # A native move/removal can precede the queued layout refresh.
         selected = index == current
-        hovered = pointer is not None and row.contains(pointer)
+        hovered = (pointer is not None and row.contains(pointer)
+                   and (index < spaces.loose_total) == (pointer.y() < view.boundary()))
         face = QRectF(row)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(_tint(accent if selected or hovered else foreground,
@@ -749,7 +819,6 @@ def _paint_tabs(bar, event):
             _draw_pair_mark(painter, row.left() + 4, row.bottom() - 7, foreground)
         if previous:
             _draw_backtrack_notch(painter, row, accent)
-    painter.end()
 
 
 def _tab_removed(bar, index):
@@ -769,7 +838,13 @@ def _set_rail_icon(tabs, index, icon):
             return
     _set_rail_icon._rounded_original(tabs, index, icon)
     bar = tabs.tab_bar()
-    if bar.vertical and 0 <= index < bar.count() and bar._tab_pinned(index):
+    if bar.vertical and 0 <= index < bar.count():
+        bar.update(_rail_row(bar, index))
+
+
+def _set_rail_data(bar, index, key, value):
+    _set_rail_data._rounded_original(bar, index, key, value)
+    if _viewport(bar) and key in ('page-title', 'indicator-color'):
         bar.update(_rail_row(bar, index))
 
 
@@ -783,6 +858,7 @@ def _install_tab_style(bar):
         (type(bar._our_style), 'drawControl', _draw_tab_control),
         (type(bar), 'initStyleOption', _tab_style_option),
         (type(bar), 'paintEvent', _paint_tabs),
+        (type(bar), 'set_tab_data', _set_rail_data),
         (type(bar), 'tabSizeHint', _tab_size),
         (type(bar), 'minimumTabSizeHint', _min_tab_size),
         (type(bar), 'tabRemoved', _tab_removed),
@@ -864,8 +940,7 @@ class _RailDropGuide(QWidget):
         self._dragging = False
         self._pinned_drag = False
         self._resume_hide = False
-        self._scroll_buttons = bar.findChildren(
-            QToolButton, options=Qt.FindChildOption.FindDirectChildrenOnly)
+        self._blocked_press = False
         self._scroll = QTimer(self)
         self._scroll.setInterval(145)
         self._scroll.timeout.connect(self._scroll_shelf)
@@ -903,17 +978,25 @@ class _RailDropGuide(QWidget):
             pos = event.position().toPoint()
             if not bar.vertical:
                 return False
+            # Tab insertion can deliver a press before the queued regroup runs.
+            # Resolve that press against the new bands; never hand a stale miss
+            # to QTabBar's movable-tab gesture.
+            spaces = getattr(bar, '_zen_spaces', None)
+            if spaces is not None and spaces._layout_timer.isActive():
+                spaces._layout_timer.stop()
+                spaces.regroup()
             index = _rail_index(bar, pos)
             if index < 0:
                 # The true empty bar keeps its configured empty-bar actions.
                 # A shelf heading, padding or unused grid cell is not a tab.
-                self._blocked_press = bar.tabAt(pos) >= 0
+                view = _viewport(bar)
+                self._blocked_press = _band_at(bar, pos) >= 0 or bool(view and pos.y() < view.boundary())
                 if (self._blocked_press and event.button() == Qt.MouseButton.LeftButton
                         and kind == QEvent.Type.MouseButtonPress):
                     self._pressed_folder = _folder_at(bar, pos)
                 return self._blocked_press
             self._press_position = self._drag_position = pos
-            if bar._tab_pinned(index):
+            if bar._tab_pinned(index) or _viewport(bar):
                 button = event.button()
                 peek = getattr(bar, '_zen_tab_peek', None)
                 if peek is not None:
@@ -966,7 +1049,7 @@ class _RailDropGuide(QWidget):
                 bar._zen_spaces.toggle(name)
             return True
         elif kind == QEvent.Type.ContextMenu and bar.vertical:
-            if _rail_index(bar, event.pos()) < 0 and bar.tabAt(event.pos()) >= 0:
+            if _rail_index(bar, event.pos()) < 0 and _band_at(bar, event.pos()) >= 0:
                 return True
         elif kind == QEvent.Type.MouseButtonRelease and self._tab is not None:
             if event.button() == Qt.MouseButton.LeftButton:
@@ -980,51 +1063,32 @@ class _RailDropGuide(QWidget):
             self._schedule()
         return False
 
-    def _edge_scroll_button(self):
+    def _edge_delta(self):
         bar = self._bar
-        if not bar.rect().contains(self._drag_position):
-            return None
-        # qutebrowser gives Qt's scroll buttons zero size. Use the edges
-        # as hover targets but leave the actual scrolling to those buttons.
-        y = self._drag_position.y()
-        if 18 <= y < bar.height() - 18 or self._tab is None or sip.isdeleted(self._tab):
-            return None
-        # Scroll only as far as the first/last visible tile in this group;
-        # the native last tab can have zero height or carry a folder tail.
-        toward_start = y < 18
-        if self._pinned_drag:
-            indices = range(_pin_count(bar))
-            cells = self._group_cells(self._tab, indices if toward_start else reversed(indices))
-            edge = next(cells, None)
-        else:
-            spaces = getattr(bar, '_zen_spaces', None)
-            first = spaces.pin_total if spaces is not None else _pin_count(bar)
-            indices = range(first, bar.count())
-            edge = next(((i, _rail_row(bar, i)) for i in
-                         (indices if toward_start else reversed(indices)) if bar.isTabVisible(i)), None)
-        if edge is None:
-            return None
-        if toward_start and edge[1].top() < 0:
-            name = 'ScrollLeftButton'
-        elif not toward_start and edge[1].bottom() >= bar.height():
-            name = 'ScrollRightButton'
-        else:
-            return None
-        return next((button for button in self._scroll_buttons
-                     if button.objectName() == name and button.isVisible() and button.isEnabled()), None)
+        view = _viewport(bar)
+        pos = self._drag_position
+        if (not view or not bar.rect().contains(pos) or self._tab is None
+                or (self._pinned_drag and bar._zen_spaces.name_of(self._tab) is None)):
+            return 0
+        top = view.boundary()
+        if top <= pos.y() < top + 18:
+            return -_PIN_PITCH
+        if pos.y() >= max(top, bar.height() - 18):
+            return _PIN_PITCH
+        return 0
 
     def _update_scroll(self):
-        if self._edge_scroll_button() is None:
+        if not self._edge_delta():
             self._scroll.stop()
         elif not self._scroll.isActive():
             self._scroll.start()
 
     def _scroll_shelf(self):
-        button = self._edge_scroll_button()
-        if button is None:
+        delta = self._edge_delta()
+        if not delta:
             self._scroll.stop()
         else:
-            button.click()
+            self._bar._zen_rail_viewport.scroll_by(delta)
             self._schedule()
 
     def _group_cells(self, tab, indices):
@@ -1040,15 +1104,18 @@ class _RailDropGuide(QWidget):
 
     def _pin_slot(self, source, position):
         bar = self._bar
-        count = _pin_count(bar)
+        spaces = getattr(bar, '_zen_spaces', None)
+        count = spaces.pin_total if spaces is not None else _pin_count(bar)
         if (not bar.isMovable() or not bar.rect().contains(position) or not 0 <= source < count
                 or count < 2 or _rail_row(bar, source).isEmpty()):
+            return None
+        view = _viewport(bar)
+        if view and ((source < bar._zen_spaces.loose_total) != (position.y() < view.boundary())):
             return None
         # First choose a visual row by Y, then the closest cell in it by X.
         # Dropping above/below the group clamps to its first/last boundary.
         x, y = position.x(), position.y()
         hit = _rail_index(bar, position)
-        spaces = getattr(bar, '_zen_spaces', None)
         if (0 <= hit < count and (spaces is None or
                 spaces.name_of(self._tabs.widget(hit)) == spaces.name_of(self._tabs.widget(source)))):
             index, cell = hit, _rail_row(bar, hit)
@@ -1079,8 +1146,11 @@ class _RailDropGuide(QWidget):
         bar = self._bar
         if source < 0 or bar._tab_pinned(source) or not bar.isMovable() or not bar.rect().contains(pos):
             return None
+        view = _viewport(bar)
+        if view and pos.y() < view.boundary():
+            return None
         index = _rail_index(bar, pos)
-        if index < 0 and bar.tabAt(pos) < 0:
+        if index < 0 and _band_at(bar, pos) < 0:
             # The unused bar below the last visible regular row is an end slot.
             index = next((i for i in reversed(range(bar.count())) if bar.isTabVisible(i)), -1)
             if index < 0 or pos.y() <= _rail_row(bar, index).bottom():
@@ -1144,7 +1214,10 @@ class _RailDropGuide(QWidget):
         self._show_slot(round(node.x() - 5), y)
 
     def _show_slot(self, x, y):
-        if not 0 <= y < self._bar.height():
+        view = _viewport(self._bar)
+        fixed = self._pinned_drag and self._bar._zen_spaces.name_of(self._tab) is None
+        if (not 0 <= y < self._bar.height()
+                or (view and fixed != (y < view.boundary()))):
             self.hide()
             return
         self.move(x, max(0, y - self.height() // 2))
@@ -1209,7 +1282,10 @@ class _RailSpark(QWidget):
         if index < 0 or self._bar._tab_pinned(index):
             return None
         point = _rail_node_at(self._bar, index)
-        return point if point is not None and self._bar.rect().contains(point.toPoint()) else None
+        if point is None or not self._bar.rect().contains(point.toPoint()):
+            return None
+        view = _viewport(self._bar)
+        return point if not view or point.y() - self.height() / 2 >= view.boundary() else None
 
     def _switch(self, index):
         current = self._tabs.widget(index)
@@ -1286,7 +1362,7 @@ class _RailSpark(QWidget):
             self._cancel()
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Hide:
+        if event.type() in (QEvent.Type.Hide, QEvent.Type.Wheel):
             self._cancel()
         elif event.type() == QEvent.Type.Resize:
             self._stop()
@@ -1380,7 +1456,7 @@ class _TabPeek(QWidget):
                 self._pos = event.position().toPoint()
                 enabled = qconfig.get('tabs.tooltips') and not self._bar.drag_in_progress
                 index = _rail_index(self._bar, self._pos)
-                cell = _rail_row(self._bar, index) if index >= 0 and self._bar._tab_pinned(index) else QRect()
+                cell = _rail_row(self._bar, index) if index >= 0 else QRect()
                 self._set_hover_cell(cell)
                 tab = self._tabs.widget(index) if enabled and index >= 0 else None
                 if tab is not self._target:
@@ -1648,6 +1724,8 @@ def _install(window):
     # Relayout the shelf on config-source and clear the old container QSS.
     tabs = window.tabbed_browser.widget
     sidebar_bar = tabs.tab_bar()
+    preference = MainWindow._zen_desktop_animations()
+    MainWindow._zen_rail_viewport_install(sidebar_bar, preference)
     _install_tab_style(sidebar_bar)
     tabs.setStyleSheet('')
     # Ask Qt to send the events that keep its per-tab hover state current.
@@ -1664,9 +1742,7 @@ def _install(window):
     previous_spark = getattr(sidebar_bar, '_zen_rail_spark', None)
     if previous_spark is not None:
         previous_spark.dispose()
-    preference = getattr(MainWindow, '_zen_desktop_animations', None)
-    if preference is not None:
-        sidebar_bar._zen_rail_spark = _RailSpark(tabs, preference())
+    sidebar_bar._zen_rail_spark = _RailSpark(tabs, preference)
     previous_guide = getattr(sidebar_bar, '_zen_rail_drop_guide', None)
     if previous_guide is not None:
         previous_guide.dispose()
