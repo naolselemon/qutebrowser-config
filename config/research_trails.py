@@ -46,6 +46,70 @@ class _FormCheck(QWebEngineUrlRequestInterceptor):
                              if info.requestMethod() == b'GET' else '')
 
 
+class _GlanceProof(_FormCheck):
+    """Keep only request evidence until a detached page becomes a real tab."""
+
+    def __init__(self, tracker, source, tab):
+        super().__init__(tab)
+        self.tracker = tracker
+        self.tab = tab
+        self.page = tab._widget.page()
+        opener = tracker.tabs.get(source)
+        self.parent_key = opener.key if opener is not None else None
+        self.target = None
+        self.blocked = False
+        self.page.navigationRequested.connect(self.request)
+        self.page.setUrlRequestInterceptor(self)
+
+    def request(self, req):
+        if not req.isMainFrame():
+            return
+        target = _safe(req.url())
+        if req.navigationType() == _Nav.RedirectNavigation:
+            self.blocked |= not self.last_get or not target
+        else:
+            self.blocked = not target
+        self.target = target
+        self.last_get = ''
+
+    def interceptRequest(self, info):
+        if info.resourceType() == QWebEngineUrlRequestInfo.ResourceType.ResourceTypeMainFrame:
+            super().interceptRequest(info)
+            # A later GET after a POST/credentialed redirect isn't proof the
+            # *chain* is replayable. Never inspect request bodies or keep them.
+            self.blocked |= not self.last_get
+            if self.blocked:
+                self.last_get = ''
+
+    def discard(self):
+        self.page.navigationRequested.disconnect(self.request)
+        self.page.setUrlRequestInterceptor(None)
+        self.deleteLater()
+
+    def publish(self):
+        cursor = self.tracker.tabs[self.tab]
+        if self.target is None:
+            # Keep was pressed before Qt reported the first request.
+            cursor.first_parent = self.parent_key
+            self.discard()
+            return
+        self.page.navigationRequested.disconnect(self.request)
+        # Transfer the live interceptor too: Keep may land after the request
+        # signal but BEFORE Chromium reveals the method/commits the document.
+        cursor.form = self
+        target = self.target
+        if not self.page.isLoading():
+            url = _safe(self.page.url())
+            if url and url.partition('#')[0] == self.last_get:
+                target = url  # An already-committed same-document hash change.
+        cursor.move = _Move('new', target, self.parent_key, self.blocked)
+        if not self.page.isLoading():
+            if self.tab.load_status().name in ('success', 'success_https', 'warn'):
+                cursor.commit()
+            cursor.move = None
+            cursor.check_form(False)
+
+
 @dataclass
 class _Move:
     kind: str
@@ -441,5 +505,8 @@ def _install(window):
 if not hasattr(MainWindow, '_zen_trail_ids'):
     MainWindow._zen_trail_ids = count(1)
 MainWindow._zen_trails_install = staticmethod(_install)
+# No tracker hooks need replacing on hot reload: publish uses the very same
+# connect_tab/watch/commit contract as the already-installed native cursors.
+MainWindow._zen_glance_proof = staticmethod(_GlanceProof)
 for _window in tuple(objreg.window_registry.values()):
     _install(_window)
