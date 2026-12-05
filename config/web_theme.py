@@ -1,22 +1,21 @@
-"""Scoped, reversible website colors; sourced before centered_command.py.
+"""One isolated website-theme controller per top-level document.
 
-No global user stylesheet setting or site preferences are changed. Each tab owns
-one ApplicationWorld script and two native navigation connections. The parent
-lifecycle calls MainWindow._zen_web_install for future windows. ,s is bound to
-zen-toggle-web by config.py; the session toggle survives config-source.
-Known sites retain native colors when their system mode conflicts with the palette;
-selection/focus still sync, and scheme changes re-evaluate without reloading pages.
+Qt installs the controller and its small settings seed at document creation.
+Existing pages keep their controller across navigation within the document,
+,s, palette changes, and config-source with unchanged assets.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
 from qutebrowser.api import cmdutils, config as qconfig
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
+from qutebrowser.qt import sip
 from qutebrowser.qt.core import QObject
 from qutebrowser.qt.gui import QColor
-from qutebrowser.qt.webenginecore import QWebEnginePage, QWebEngineScript
+from qutebrowser.qt.webenginecore import QWebEnginePage, QWebEngineScript, QWebEngineSettings
 from qutebrowser.utils import message, objreg
 
 
@@ -25,11 +24,14 @@ _CSS = (_DIRECTORY / 'website.css').read_text(encoding='utf-8')
 _JS = (_DIRECTORY / 'website.js').read_text(encoding='utf-8')
 _SCRIPT_NAME = 'zen-scoped-website-theme'
 _WORLD = QWebEngineScript.ScriptWorldId.ApplicationWorld
+_BFCACHE = getattr(QWebEngineSettings.WebAttribute, 'BackForwardCacheEnabled', None)
+_REVISION = json.dumps(hashlib.sha256((_JS + '\0' + _CSS).encode()).hexdigest())
+_BOOTSTRAP = '(' + _JS + ')(' + _REVISION + ',' + json.dumps(_CSS) + ');\n'
 _STATE = getattr(MainWindow, '_zen_web_state', {'enabled': True})
 MainWindow._zen_web_state = _STATE
 
 
-def _source():
+def _settings():
     palette = MainWindow._zen_theme_palette
     settings = {
         'bg': 'colors.webpage.bg',
@@ -46,72 +48,104 @@ def _source():
                    ('red', 'yellow', 'green', 'cyan', 'blue', 'magenta')})
     tokens['scheme'] = palette['mode']
     variables = ';'.join('--zen-' + name + ':' + value for name, value in tokens.items())
-    css = 'html[data-zen-web]{' + variables + '}\n' + _CSS
-    return _JS + '\n' + 'globalThis.__zenWebsiteTheme.configure(' + json.dumps(
-        {'enabled': _STATE['enabled'], 'css': css, 'scheme': palette['mode']}, ensure_ascii=True
-    ) + ');'
+    data = json.dumps({'enabled': _STATE['enabled'], 'scheme': tokens['scheme'],
+                       'variables': 'html[data-zen-web]{' + variables + '}'}, separators=(',', ':'))
+    # Qt does not guarantee ordering among scripts at the same injection point.
+    return ('globalThis.__zenWebSettings=' + data + ';'
+            'if(globalThis.__zenWebsiteTheme?.revision===' + _REVISION + ')'
+            'globalThis.__zenWebsiteTheme.configure(globalThis.__zenWebSettings);')
 
 
-class WebThemeTab(QObject):
-    def __init__(self, tab):
-        super().__init__(tab)
-        self.tab = tab
-        self.source = ''
-        tab.url_changed.connect(self.apply)
-        tab.load_finished.connect(self.apply)
-        self.refresh()
-
-    def refresh(self):
-        self.source = _source()
-        scripts = self.tab._widget.page().scripts()
-        for previous in scripts.find(_SCRIPT_NAME):
-            scripts.remove(previous)
-        script = QWebEngineScript()
-        script.setName(_SCRIPT_NAME)
-        script.setWorldId(_WORLD)
-        # The DOM observer waits for the root, then styles before the first paint.
-        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-        # Embedded media, editors and cross-origin frames keep their own colors.
-        script.setRunsOnSubFrames(False)
-        script.setSourceCode(self.source)
-        scripts.insert(script)
-        self.apply()
-
-    def apply(self, *_args):
-        page = self.tab._widget.page()
-        if not page.url().isEmpty() and page.lifecycleState() != QWebEnginePage.LifecycleState.Discarded:
-            self.tab.run_js_async(self.source, world=int(_WORLD.value))
-
-    def detach(self):
-        self.tab.url_changed.disconnect(self.apply)
-        self.tab.load_finished.disconnect(self.apply)
-        self.deleteLater()
+def _replace(collection, name, source):
+    for old in collection.find(name):
+        collection.remove(old)
+    script = QWebEngineScript()
+    script.setName(name)
+    script.setWorldId(_WORLD)
+    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+    script.setRunsOnSubFrames(False)
+    script.setSourceCode(source)
+    collection.insert(script)
 
 
-class WebThemeWindow(QObject):
-    def __init__(self, window):
-        super().__init__(window)
-        self.browser = window.tabbed_browser
-        self.browser.new_tab.connect(self.install_tab)
-        for tab in self.browser.widgets():
-            self.install_tab(tab)
-
-    def install_tab(self, tab, _index=None):
-        previous = getattr(tab, '_zen_web_theme', None)
-        if previous is not None:
-            previous.detach()
-        tab._zen_web_theme = WebThemeTab(tab)
-
-    def detach(self):
-        self.browser.new_tab.disconnect(self.install_tab)
-        self.deleteLater()
+def _pages(window):
+    for tab in window.tabbed_browser.widgets():
+        yield tab._widget.page()
+    # A detached Link Glance preview already uses the window's native profile.
+    glance = getattr(window, '_zen_glance', None)
+    if glance is not None and glance.page is not None:
+        yield glance.page.tab._widget.page()
 
 
-def _install(window):
-    previous = getattr(window, '_zen_web_theme', None)
-    if previous is not None:
-        previous.detach()
-    window._zen_web_theme = WebThemeWindow(window)
+class _DeferredSync(QObject):
+    """Catch a settings change that arrived between documents or during a freeze."""
+
+    def __init__(self, page, history_cache):
+        super().__init__(page)
+        self.page = page
+        self.history_cache = history_cache
+        page.loadFinished.connect(self.flush)
+        page.lifecycleStateChanged.connect(self.thawed)
+
+    def thawed(self, state):
+        if state == QWebEnginePage.LifecycleState.Active and not self.page.isLoading():
+            self.flush()
+
+    def flush(self, *_):
+        page = self.page
+        if page.lifecycleState() != QWebEnginePage.LifecycleState.Active:
+            return
+        if not self.history_cache:
+            page.loadFinished.disconnect(self.flush)
+            page.lifecycleStateChanged.disconnect(self.thawed)
+            del page._zen_web_pending
+            self.deleteLater()
+        if page.url().scheme() not in ('http', 'https'):
+            return
+        profile = page.profile()
+        # An old document restored from the optional Chromium back/forward
+        # cache may predate even the current controller. Send assets only then.
+        rev, bootstrap, seed = profile._zen_web_sources
+        def missing(needed):
+            if (needed is True and not sip.isdeleted(page) and
+                    page.lifecycleState() == QWebEnginePage.LifecycleState.Active):
+                _, current, settings = page.profile()._zen_web_sources
+                page.runJavaScript(current + settings, _WORLD.value)
+        page.runJavaScript(seed + 'globalThis.__zenWebsiteTheme?.revision !== ' + rev,
+                           _WORLD.value, missing)
+
+
+def _sync(window):
+    # qutebrowser initializes (and may recreate) its private profile itself.
+    from qutebrowser.browser.webengine import webenginesettings
+    profile = (webenginesettings.private_profile if window.is_private else
+               webenginesettings.default_profile)
+    seed = _settings()
+    previous = getattr(profile, '_zen_web_sources', None)
+    if previous and previous[0] == _REVISION and previous[2] == seed:
+        return
+    collection = profile.scripts()
+    upgrade = previous is None or previous[0] != _REVISION
+    if upgrade:
+        _replace(collection, _SCRIPT_NAME, _BOOTSTRAP)
+    _replace(collection, _SCRIPT_NAME + '-settings', seed)
+    profile._zen_web_sources = (_REVISION, _BOOTSTRAP, seed)
+    patch = _BOOTSTRAP + seed if upgrade else seed
+    # Register once per profile, before its first tab starts loading. Only
+    # already-open documents need a live patch; new ones get both seeds from Qt.
+    for peer in objreg.window_registry.values():
+        if peer.is_private != window.is_private:
+            continue
+        for page in _pages(peer):
+            state = page.lifecycleState()
+            if state == QWebEnginePage.LifecycleState.Discarded:
+                continue
+            history_cache = _BFCACHE is not None and page.settings().testAttribute(_BFCACHE)
+            if ((history_cache or page.isLoading() or state == QWebEnginePage.LifecycleState.Frozen)
+                    and not hasattr(page, '_zen_web_pending')):
+                page._zen_web_pending = _DeferredSync(page, history_cache)
+            if state == QWebEnginePage.LifecycleState.Active and page.url().scheme() in ('http', 'https'):
+                page.runJavaScript(patch, _WORLD.value)
 
 
 objects.commands.pop('zen-toggle-web', None)
@@ -121,21 +155,12 @@ objects.commands.pop('zen-toggle-web', None)
 def zen_toggle_web():
     """Toggle the website overlay in every window without reloading pages."""
     _STATE['enabled'] = not _STATE['enabled']
-    for window in tuple(objreg.window_registry.values()):
-        for tab in window.tabbed_browser.widgets():
-            helper = getattr(tab, '_zen_web_theme', None)
-            if helper is not None:
-                helper.refresh()
+    for window in objreg.window_registry.values():
+        _sync(window)
     message.info('Website theme: ' + ('custom' if _STATE['enabled'] else 'original'))
 
 
-def _retheme(window):
-    for tab in window.tabbed_browser.widgets():
-        tab._zen_web_theme.refresh()
-
-
-MainWindow._zen_web_retheme = staticmethod(_retheme)
-# No QApplication-dependent objects are constructed during initial config load.
-MainWindow._zen_web_install = staticmethod(_install)
+MainWindow._zen_web_retheme = staticmethod(_sync)
+MainWindow._zen_web_install = staticmethod(_sync)
 for _window in tuple(objreg.window_registry.values()):
-    _install(_window)
+    _sync(_window)
