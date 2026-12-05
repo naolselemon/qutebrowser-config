@@ -26,7 +26,7 @@ c.fonts.prompts = 'default_size default_family'
 # Native alpha surfaces require a newly opened window (or :restart).
 c.window.transparent = True
 
-# A left sidebar that appears during tab switches, then gives the page room.
+# Compact rail: reveal at the window edge or briefly while switching tabs.
 c.tabs.position = 'left'
 c.tabs.width = 186
 c.tabs.favicons.scale = 0.95
@@ -62,6 +62,7 @@ config.source('omarchy_theme.py')
 # Charging progress follows real page loads and the desktop animation preference.
 config.source('ui_motion.py')
 config.source('ui_chrome.py')
+config.source('hover_sidebar.py')
 config.source('ui_status.py')
 config.source('web_theme.py')
 config.source('pinned_tabs.py')

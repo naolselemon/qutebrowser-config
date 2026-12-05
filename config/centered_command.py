@@ -625,9 +625,10 @@ class GoogleBadge(QFrame):
         self._pill.setObjectName('google-engine-pill')
         self._pill.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         row = QHBoxLayout(self._pill)
-        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(0)
         self._label = QLabel('Google', self._pill)
         self._label.setAccessibleName('Google')
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self._label)
         self.setAccessibleName('Google')
@@ -705,15 +706,19 @@ class GoogleBadge(QFrame):
             self._line = self._text_layout.createLine()
             self._text_layout.endLayout()
             token_width = round(self._x(end) - self._x(start))
+            # Put the breathing room inside the capsule; only one pixel at
+            # each end of the selector is needed to clear the native caret.
+            pad = max(4, min(10, token_width // 6))
+            self._pill.layout().setContentsMargins(pad, 0, pad, 0)
             font = command.font()
             pixel_size = max(8, round(command.fontMetrics().height() * .8))
             font.setPixelSize(pixel_size)
             while (pixel_size > 8 and
-                   QFontMetrics(font).horizontalAdvance('Google') + 16 > token_width):
+                   QFontMetrics(font).horizontalAdvance('Google') + 2 * pad + 2 > token_width):
                 pixel_size -= 1
                 font.setPixelSize(pixel_size)
             self._label.setFont(font)
-            self._pill_height = max(22, QFontMetrics(font).height() + 6)
+            self._pill_height = QFontMetrics(font).height() + 10
             self._token_width = token_width
             self._selected = None
         # Qt's native cursor damage rectangle extends 5px before the caret.
@@ -723,7 +728,7 @@ class GoogleBadge(QFrame):
         x = origin + round(self._x(start))
         y = (command.height() - self._pill_height) // 2
         self.setGeometry(x, 0, self._token_width, command.height())
-        self._pill.setGeometry(4, y, self._token_width - 8, self._pill_height)
+        self._pill.setGeometry(1, y, self._token_width - 2, self._pill_height)
         option = QStyleOptionFrame()
         command.initStyleOption(option)
         contents = command.style().subElementRect(
@@ -1283,24 +1288,38 @@ class CenteredCommandBar(QFrame):
         self.raise_()
 
 
+def _install_google_badge(command):
+    old = getattr(command, '_google_badge', None)
+    if isinstance(old, GoogleBadge):
+        return
+    if old is not None:
+        # Replace only the decoration, preserving text, focus and native undo.
+        command.textChanged.disconnect(old.sync)
+        command.cursorPositionChanged.disconnect(old.sync)
+        command.selectionChanged.disconnect(old.sync)
+        command.removeEventFilter(old)
+        old.hide()
+        old.deleteLater()
+    command._google_badge = GoogleBadge(command)
+
+
 def _install(window):
     apply_scheme = getattr(MainWindow, '_zen_theme_apply_scheme', None)
     if apply_scheme is not None:
         apply_scheme()
-    for name in ('_zen_chrome_install', '_zen_status_install', '_zen_web_install',
+    for name in ('_zen_chrome_install', '_zen_hover_install', '_zen_status_install', '_zen_web_install',
                  '_pinned_tabs_install', '_zen_trails_install', '_zen_spaces_install',
                  '_zen_splits_install', '_zen_download_install'):
         install = getattr(MainWindow, name, None)
         if install is not None:
             install(window)
     _install_closed_titles(window.tabbed_browser)
+    _install_google_badge(window.status.cmd)
     panel = window.findChild(QFrame, 'centered-command-panel')
     if panel is not None and hasattr(panel, '_input_row'):
         # Existing widgets retain their search and native editing connections.
         _attach_command_footer(panel)
         panel.refresh_theme = CenteredCommandBar.refresh_theme.__get__(panel)
-        badge = window.status.cmd._google_badge
-        badge.refresh_theme = GoogleBadge.refresh_theme.__get__(badge)
         _install_deck_style(window._completion)
         _install_find_lens(panel)
         window._completion.set_pattern = CenteredCommandBar._set_completion_pattern.__get__(panel)
@@ -1312,18 +1331,6 @@ def _install(window):
         return
     panel = CenteredCommandBar(window, panel)
     _install_find_lens(panel)
-    command = window.status.cmd
-    badge = getattr(command, '_google_badge', None)
-    if badge is not None:
-        # Disconnect this helper only; native command/completion slots survive.
-        command.textChanged.disconnect(badge.sync)
-        command.cursorPositionChanged.disconnect(badge.sync)
-        command.selectionChanged.disconnect(badge.sync)
-        command.removeEventFilter(badge)
-        badge.hide()
-        badge.setParent(None)
-        badge.deleteLater()
-    command._google_badge = GoogleBadge(command)
     completer = window._completion.findChild(Completer)
     completer._last_before_cursor = None
     if panel._active:
