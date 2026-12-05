@@ -46,8 +46,13 @@ From normal mode, press <kbd>,</kbd> <kbd>g</kbd> in sequence, or keys joined by
 | | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit the current URL / open the address prompt for a new tab. |
 | | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward on the page. Use <kbd>n</kbd> to repeat, <kbd>Shift</kbd>+<kbd>N</kbd> to reverse. |
 | | `:@google field notes` | Search Google for “field notes” without changing the default engine. |
-| **Command deck** | <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Select the next / previous result. <kbd>Enter</kbd> accepts; <kbd>Esc</kbd> cancels. |
+| | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
+| | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
+| | <kbd>r</kbd> / <kbd>y</kbd> <kbd>y</kbd> | Reload the page / copy its URL. |
+| **Command deck** | <kbd>:</kbd> | Open the deck. <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> select the next / previous result; <kbd>Enter</kbd> runs it and <kbd>Esc</kbd> cancels. |
 | **Tabs** | <kbd>g</kbd> <kbd>t</kbd> | Find an open tab by title or address. |
+| | <kbd>J</kbd> / <kbd>K</kbd> | Switch to the next / previous tab. |
+| | <kbd>d</kbd> | Close this tab. |
 | | <kbd>Ctrl</kbd>+<kbd>P</kbd> · `:tab-pin` | Pin or unpin the current tab. |
 | | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd><br>`:pinned-tab-focus 3` | Jump to a pin by its shortcut number. <kbd>Alt</kbd>+<kbd>0</kbd> selects the tenth; the command works beyond ten. |
 | | <kbd>,</kbd> <kbd>u</kbd> / <kbd>u</kbd><br>`:recently-closed atlas` | Choose a recently closed tab / undo the last close. The command restores the first title or address matching “atlas”. |
@@ -67,6 +72,9 @@ From normal mode, press <kbd>,</kbd> <kbd>g</kbd> in sequence, or keys joined by
 | **Appearance** | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
 | | <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
 | | <kbd>,</kbd> <kbd>s</kbd> · `:zen-toggle-web` | Switch between themed and original website colors. |
+| **Config** | `:config-source` | Reload the config in the running profile. |
+| **Terminal** | `qutebrowser` | Launch the default profile. |
+| | `qutebrowser --basedir "${XDG_DATA_HOME:-$HOME/.local/share}/qute/work" --config-py "${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser/config.py"` | Launch a separate `work` profile with the same config. Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, not part of this install. |
 
 **Reading the numbers:** `:tab-split` and `:tab-unload` count every tab from 1, including folded pins and hidden split partners. `:pinned-tab-focus` uses the shortcut number beneath a pin instead.
 
