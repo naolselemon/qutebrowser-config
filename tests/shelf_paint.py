@@ -1,0 +1,174 @@
+"""Compare damaged native shelf paints with complete frames in a disposable profile.
+
+Run: python tests/shelf_paint.py [--config /path/to/config.py]
+"""
+
+import os
+from pathlib import Path
+import traceback
+from unittest.mock import patch
+
+from workspaces import launch, until
+
+
+def exercise():
+    from qutebrowser.commands.runners import CommandRunner
+    from qutebrowser.qt.core import QEvent, QObject, QPoint, QRect, QTimer
+    from qutebrowser.qt.gui import QColor, QIcon, QImage, QPainter, QPixmap, QRegion
+    from qutebrowser.qt.widgets import QApplication, QWidget
+    from qutebrowser.utils import objreg
+
+    report = Path(os.environ['QUTE_WORKSPACE_TEST']) / 'report'
+    try:
+        window = next(iter(objreg.window_registry.values()))
+        browser = window.tabbed_browser
+        tabs, spaces = browser.widget, window._zen_spaces
+        bar = tabs.tab_bar()
+        run = CommandRunner(window.win_id).run
+        run('set tabs.show always')
+        window.resize(1000, 920)
+        window.show()
+
+        class Damage(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Type.Paint:
+                    self.regions.append(event.region())
+                return False
+
+        observer = Damage()
+
+        def render(region):
+            image = QImage(bar.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(QColor('#ff00ff'))
+            observer.regions = []
+            bar.installEventFilter(observer)
+            try:
+                # Qt maps the source's bounding top-left to the target offset.
+                # Exclude children (scroll buttons, shadows and animated overlays).
+                bar.render(image, region.boundingRect().topLeft(), region,
+                           QWidget.RenderFlag.DrawWindowBackground)
+            finally:
+                bar.removeEventFilter(observer)
+            assert observer.regions == [region], ('Unexpected native paint region', observer.regions, region)
+            return image
+
+        def full_frame():
+            # Pixel equality alone could agree on two blank frames or equally
+            # misnumbered tiles. Capture the actual text ink locations as well.
+            labels = {}
+            draw = QPainter.drawText
+
+            def trace(painter, *args):
+                if len(args) == 3 and hasattr(args[0], 'center') and isinstance(args[2], str):
+                    center = painter.boundingRect(*args).center()
+                    labels[args[2]] = QPoint(round(center.x()), round(center.y()))
+                return draw(painter, *args)
+
+            with patch.object(QPainter, 'drawText', trace):
+                frame = render(QRegion(bar.rect()))
+            return frame, labels
+
+        def matches(frame, *pieces):
+            region = QRegion()
+            for piece in pieces:
+                assert not piece.isEmpty() and bar.rect().contains(piece), ('Invalid fixture damage', piece, bar.rect())
+                region |= QRegion(piece)
+            partial = render(region)
+            for piece in pieces:
+                assert partial.copy(piece) == frame.copy(piece), ('Damaged pixels differ', piece, bar.size())
+
+        def strip(point):
+            return QRect(point.x() - 1, point.y() - 5, 3, 11)
+
+        # All-empty folders initially borrow height from the regular page;
+        # damage the middle of one heading, not the row carrying the padding.
+        records = [{'name': name, 'tabs': []} for name in ('Fold', 'Gap', 'Open', 'End')]
+        loose = tabs.currentWidget()
+        spaces.restore(records, [loose])
+        until(lambda: bar.isVisible() and bar.tabRect(0).height() > 150, 'Empty shelf not laid out')
+        frame, labels = full_frame()
+        assert labels['SPACES'].y() < labels['Fold'].y() < labels['Gap'].y() < labels['End'].y()
+        matches(frame, strip(labels['Gap']), strip(labels['End']))
+
+        # No fixture websites: the additional native tabs have no load_url.
+        # Restore the same ordering as a saved session, then form a real split.
+        pages = [loose] + [browser.tabopen(background=True, related=False) for _ in range(7)]
+        for tab in pages:
+            tab.set_pinned(True)
+        records[0].update(tabs=[1, 2], collapsed=True)
+        records[2]['tabs'] = list(range(3, 8))
+        spaces.restore(records, pages)
+        tabs.setCurrentWidget(pages[1])
+        run(f'tab-split {tabs.indexOf(pages[2]) + 1}')
+        tabs.setCurrentWidget(loose)
+        assert sum(bar.isTabVisible(tabs.indexOf(tab)) for tab in pages[1:3]) == 1
+        assert all(bar._zen_rail_rect(tabs.indexOf(tab)).isEmpty() for tab in pages[1:3])
+
+        group = sorted(pages[3:], key=tabs.indexOf)
+        colors = [QColor(color) for color in ('#dc3023', '#10bc68', '#9e37bd', '#1b9eb0', '#ddb91b')]
+        for tab, color in zip(group, colors):
+            icon = QPixmap(20, 20)
+            icon.fill(color)
+            bar.setTabIcon(tabs.indexOf(tab), QIcon(icon))
+
+        def tiles():
+            return [bar._zen_rail_rect(tabs.indexOf(tab)) for tab in group]
+
+        for width, columns in ((186, 3), (126, 2), (92, 1)):
+            run(f'set tabs.width {width}')
+            until(lambda: bar.width() == width and spaces.columns == columns, 'Rail did not reflow')
+            frame, labels = full_frame()
+            cells = tiles()
+            for n, (cell, color) in enumerate(zip(cells, colors)):
+                if n:
+                    prev = cells[n - 1]
+                    if n % columns:
+                        assert cell.top() == prev.top() and cell.left() > prev.right()
+                    else:
+                        assert cell.top() > prev.bottom() and cell.left() == cells[0].left()
+                # Only 01 (loose) and 02 (one visible but folded pin) precede
+                # this group. The hidden split mate must not use a shortcut.
+                number = labels[f'{n + 3:02}']
+                assert cell.contains(number) and number.y() > cell.center().y()
+                assert abs(number.x() - cell.center().x()) <= 1, ('Shortcut not centered below icon', n, cell, number)
+                assert frame.pixelColor(cell.center().x(), cell.top() + 14) == color, ('Missing tile icon', n, cell)
+
+            # Noncontiguous horizontal and vertical spans, including both
+            # edges of the last (incomplete at widths 186 and 126) row.
+            matches(frame, cells[0], cells[-1])
+            matches(frame, cells[1].adjusted(1, 8, -1, -16), strip(labels['07']))
+            if columns > 1:
+                hole = QRect(cells[-1].right() + 2, cells[-1].top() + 1, 3, cells[-1].height() - 2)
+                matches(frame, hole)
+            if columns == 3:
+                assert labels['Fold'].y() < labels['Gap'].y() < labels['Open'].y() < cells[0].top()
+                assert cells[-1].bottom() < labels['End'].y()
+                matches(frame, strip(labels['Gap']), strip(labels['End']), cells[2])
+
+        # Add empty headings ahead of the group so even a compositor minimum
+        # window size cannot fit the shelf. Native selection scrolls the group
+        # into view; its last tile now occupies different widget coordinates.
+        old_y = cells[-1].top()
+        extra = [{'name': f'File {n}', 'tabs': []} for n in range(18)]
+        spaces.restore(records[:2] + extra + records[2:], pages)
+        window.resize(900, 340)
+        tabs.setCurrentWidget(group[-1])
+        until(lambda: bar.tabRect(0).top() < 0 and bar.rect().contains(tiles()[-1]), 'Native shelf did not scroll')
+        frame, labels = full_frame()
+        last = tiles()[-1]
+        assert last.top() != old_y and last.contains(labels['07'])
+        assert frame.pixelColor(last.center().x(), last.top() + 14) == colors[-1]
+        matches(frame, last.adjusted(0, 2, 0, -14), strip(labels['07']))
+        report.write_text('Native sparse damage, shortcut/icon pixels, empty and folded headers, reflow and scroll passed.\nPASS\n')
+    except BaseException:
+        report.write_text(traceback.format_exc())
+    finally:
+        QTimer.singleShot(0, QApplication.instance().quit)
+
+
+if 'config' in globals():  # qutebrowser :config-source context
+    from qutebrowser.qt.core import QTimer
+    QTimer.singleShot(300, exercise)
+elif __name__ == '__main__':
+    os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = os.environ.get('QTWEBENGINE_CHROMIUM_FLAGS', '') + ' --renderer-process-limit=2'
+    launch(__file__, __doc__)
