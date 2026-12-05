@@ -30,44 +30,81 @@ Reopen qutebrowser.
 
 ## Keybindings
 
-From normal mode, press <kbd>,</kbd> <kbd>g</kbd> in sequence, or keys joined by `+` together. Type `:` commands as shown and press <kbd>Enter</kbd>.
+[Browse](#browse) · [Tabs](#tabs-and-memory) · [Spaces](#spaces-and-subfolders) · [Split view](#split-view) · [Research](#research) · [Display](#display-and-profiles)
 
-| Group | Keys or command | Action |
-| :--- | :--- | :--- |
-| **Navigate** | <kbd>o</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> | Open a URL or search in this tab / a new tab. |
-| | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit the current URL / open the address prompt for a new tab. |
-| | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward on the page. Use <kbd>n</kbd> to repeat, <kbd>Shift</kbd>+<kbd>N</kbd> to reverse. |
-| | `:@google field notes` | Search Google for “field notes” without changing the default engine. |
-| | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
-| | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
-| | <kbd>r</kbd> / <kbd>y</kbd> <kbd>y</kbd> | Reload the page / copy its URL. |
-| **Command deck** | <kbd>:</kbd> | Open the deck. <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> select the next / previous result; <kbd>Enter</kbd> runs it and <kbd>Esc</kbd> cancels. |
-| **Tabs** | <kbd>g</kbd> <kbd>t</kbd> | Find an open tab by title or address. |
-| | <kbd>J</kbd> / <kbd>K</kbd> | Switch to the next / previous tab. |
-| | <kbd>d</kbd> | Close this tab. |
-| | <kbd>Ctrl</kbd>+<kbd>P</kbd> · `:tab-pin` | Pin or unpin the current tab. |
-| | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd><br>`:pinned-tab-focus 3` | Jump to a pin by its shortcut number. <kbd>Alt</kbd>+<kbd>0</kbd> selects the tenth; the command works beyond ten. |
-| | <kbd>,</kbd> <kbd>u</kbd> / <kbd>u</kbd><br>`:recently-closed atlas` | Choose a recently closed tab / undo the last close. The command restores the first title or address matching “atlas”. |
-| | `:pinned-tabs-status` | List pins in this window and see which are loaded, discarded, or not yet loaded. |
-| | `:tab-unload 4` | Put tab 4 to sleep without closing it. Omit the number for the current tab; switch away from a split before unloading a pane. |
-| **Spaces & subfolders** | `:space-create Work/Docs` | Create `Docs` inside `Work`, including any missing parents. Use `:space-create Work` for just the top-level folder. |
-| | `:space-add Work/Docs` | Move the current tab into this folder, pinning it if needed. Split pairs move together. |
-| | `:space-toggle Work` | Fold or expand the whole branch without switching tabs. Clicking the folder does the same. |
-| | `:space-list` | Show folder paths and pin counts, including pins in subfolders. |
-| | `:space-remove` | Move the current tab or split pair back to the loose pins. It stays pinned. |
-| | `:space-delete Work/Docs` | Delete a folder with no subfolders. Its pins move to the parent, or to the loose pins if you delete a top-level folder. No tabs close. |
-| **Split view** | <kbd>,</kbd> <kbd>v</kbd> · `:tab-split`<br>`:tab-split 4` | Split with an eligible neighbor, or choose window tab 4. Both tabs must be unpinned or in the same pin group. |
-| | <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
-| | `:split-separate` | Return both panes to separate tabs without reloading either page. |
-| **Research** | <kbd>,</kbd> <kbd>g</kbd> · `:glance` | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
-| | <kbd>,</kbd> <kbd>t</kbd> · `:trail` | Browse the current page’s Research Trail. Use `:trail atlas` to jump to a matching page. |
-| **Appearance** | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
-| | <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
-| | <kbd>,</kbd> <kbd>s</kbd> · `:zen-toggle-web` | Switch between themed and original website colors. |
-| **Config** | `:config-source` | Reload the config in the running profile. |
-| **Terminal** | `qutebrowser` | Launch the default profile. |
-| | `qutebrowser --basedir "${XDG_DATA_HOME:-$HOME/.local/share}/qute/work" --config-py "${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser/config.py"` | Launch a separate `work` profile with the same config. Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, not part of this install. |
+Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl</kbd>+<kbd>P</kbd> means *together*. Finish `:` commands with <kbd>Enter</kbd>.
 
-**Reading the numbers:** `:tab-split` and `:tab-unload` count every tab from 1, including folded pins and hidden split partners. `:pinned-tab-focus` uses the shortcut number beneath a pin instead.
+### Browse
+
+| Keys | Action |
+| :--- | :--- |
+| <kbd>o</kbd> / <kbd>O</kbd> | Open a URL or search in this tab / a new tab. |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit this URL / start a new tab. Also works in insert mode. |
+| <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
+| <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
+| <kbd>r</kbd> / <kbd>y</kbd> <kbd>y</kbd> | Reload / copy the page URL. |
+| <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward. <kbd>n</kbd> repeats; <kbd>N</kbd> reverses. |
+| `:@google field notes` | Search Google for “field notes” without changing the default engine. |
+| <kbd>:</kbd> | Open the command deck. <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> select a result; <kbd>Enter</kbd> runs it; <kbd>Esc</kbd> cancels. |
+
+### Tabs and memory
+
+| Keys or command | Action |
+| :--- | :--- |
+| <kbd>g</kbd> <kbd>t</kbd> | Find an open tab by title or address. |
+| <kbd>J</kbd> / <kbd>K</kbd> | Next / previous tab. |
+| <kbd>d</kbd> / <kbd>u</kbd> | Close this tab / undo the last close. |
+| <kbd>,</kbd> <kbd>u</kbd> | Browse recently closed tabs. `:recently-closed atlas` restores the newest match for “atlas”. |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> · `:tab-pin` | Pin or unpin this tab. |
+| <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd> | Jump to pins 1–10. For any pin number, use `:pinned-tab-focus 12`. |
+| `:pinned-tabs-status` | See which pins are loaded, discarded, or not yet loaded. |
+| `:tab-unload 4` | Unload window tab 4 without closing it. Omit the number for this tab; switch away from a split first. |
+
+### Spaces and subfolders
+
+| Command | Action |
+| :--- | :--- |
+| `:space-create Work/Docs` | Create `Docs` inside `Work`, including missing parents. Use `:space-create Work` for a top-level folder. |
+| `:space-add Work/Docs` | Move this tab into the folder, pinning it if needed. A split pair moves together. |
+| `:space-toggle Work` | Fold or expand `Work` without switching tabs. Clicking the folder does the same. |
+| `:space-list` | List folder paths and pin counts, including subfolders. |
+| `:space-remove` | Move this tab or pair back to the loose pins. It stays pinned. |
+| `:space-delete Work/Docs` | Delete a folder with no subfolders. Its pins move up one level; no tabs close. |
+
+### Split view
+
+| Keys or command | Action |
+| :--- | :--- |
+| <kbd>,</kbd> <kbd>v</kbd> · `:tab-split` | Split with a neighboring tab. Use `:tab-split 4` to choose window tab 4. |
+| <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
+| `:split-separate` | Return both panes to their own tabs without reloading. |
+
+Pair two unpinned tabs, two loose pins, or two pins in the same folder. `:tab-split` and `:tab-unload` count **all** window tabs from 1, including folded pins and hidden split partners. `:pinned-tab-focus` uses **pin** numbers instead.
+
+### Research
+
+| Keys or command | Action |
+| :--- | :--- |
+| <kbd>,</kbd> <kbd>g</kbd> · `:glance` | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
+| <kbd>,</kbd> <kbd>t</kbd> · `:trail` | Browse this page’s Research Trail. `:trail atlas` jumps to a matching page. |
+
+### Display and profiles
+
+| Keys or command | Action |
+| :--- | :--- |
+| <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
+| <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
+| <kbd>,</kbd> <kbd>s</kbd> · `:zen-toggle-web` | Switch between themed and original website colors. |
+| `:config-source` | Reload the config in this profile. |
+
+From a terminal, `qutebrowser` opens the default profile. For a separate `work` profile using the same config:
+
+```sh
+qutebrowser \
+  --basedir "${XDG_DATA_HOME:-$HOME/.local/share}/qute/work" \
+  --config-py "${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser/config.py"
+```
+
+Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, not part of this install.
 
 [License](LICENSE)
