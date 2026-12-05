@@ -19,11 +19,11 @@ Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
   <img src="assets/walkthrough.webp" alt="One-minute tour of the tab rail, nested folders, and two pages open side by side.">
 </picture>
 
-[Watch the tour (1:00)](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@038742694c3d8aa19ba6ce89775e3abaca70c8a7/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4)
+[Watch the tour (1:00)](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@038742694c3d8aa19ba6ce89775e3abaca70c8a7/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4) · [Keybindings](#keybindings)
 
 ## Install on Linux
 
-Tested with [qutebrowser 3.7.0](https://github.com/qutebrowser/qutebrowser/blob/main/doc/install.asciidoc). Quit the browser first; the commands below back up your existing config.
+Tested with [qutebrowser 3.7.0](https://qutebrowser.org/doc/install.html). Quit the browser first; the commands below back up your existing config.
 
 ```sh
 git clone https://github.com/naolselemon/qutebrowser-config.git
@@ -34,7 +34,30 @@ qute="${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser"
   mkdir -p -- "$qute/" && cp -R -- config/* "$qute/"
 ```
 
-Reopen qutebrowser. [Keybindings](config/config.py#L78-L98) · [Colors](config/palette.toml) · [License](LICENSE)
+Reopen qutebrowser.
+
+## Keybindings
+
+Start in normal mode. Read <kbd>,</kbd> <kbd>g</kbd> as “comma, then g”; a `+` means press the keys together.
+
+| Group | Keys | Action |
+| :--- | :--- | :--- |
+| **Navigate** | <kbd>o</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> | Open a URL or search in this tab / a new tab. |
+| | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit the current URL / open the address prompt for a new tab. |
+| | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward on the page. Use <kbd>n</kbd> to repeat, <kbd>Shift</kbd>+<kbd>N</kbd> to reverse. |
+| **Tabs** | <kbd>g</kbd> <kbd>t</kbd> | Find an open tab by title or address. |
+| | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pin or unpin the current tab. |
+| | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd> | Jump to a pinned tab. Use <kbd>Alt</kbd>+<kbd>0</kbd> for the tenth pin. |
+| | <kbd>,</kbd> <kbd>u</kbd> / <kbd>u</kbd> | Choose a recently closed tab / undo the last close. |
+| **Split view** | <kbd>,</kbd> <kbd>v</kbd> | Split with a neighboring tab. |
+| | <kbd>,</kbd> <kbd>w</kbd> | Focus the other pane. |
+| **Research** | <kbd>,</kbd> <kbd>g</kbd> | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
+| | <kbd>,</kbd> <kbd>t</kbd> | Retrace the current page’s Research Trail. |
+| **Appearance** | <kbd>,</kbd> <kbd>z</kbd> | Dock the sidebar and status bar, or return to compact mode. |
+| | <kbd>,</kbd> <kbd>d</kbd> | Show or hide the download dock. |
+| | <kbd>,</kbd> <kbd>s</kbd> | Switch between themed and original website colors. |
+
+[License](LICENSE)
 MARKDOWN
 }
 
