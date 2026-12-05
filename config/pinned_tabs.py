@@ -1,18 +1,24 @@
 """Keep pinned tabs together and restore background tabs on demand."""
 
+from contextlib import closing
 from functools import partial
+from pathlib import Path
+import sqlite3
 
 from qutebrowser.api import cmdutils
 from qutebrowser.browser.browsertab import AbstractTab
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects, sessions
-from qutebrowser.qt.core import QEvent, QObject, QTimer, Qt, QUrl
+from qutebrowser.qt.core import QBuffer, QEvent, QIODevice, QObject, QTimer, Qt, QUrl
+from qutebrowser.qt.gui import QIcon, QPixmap
 from qutebrowser.qt.webenginecore import QWebEnginePage
 from qutebrowser.utils import message, objreg
 
 
 IDLE_MS = 30 * 60 * 1000
 _DISCARDED = QWebEnginePage.LifecycleState.Discarded
+_LAYOUT_KEY = 'zen-workspace'
+_LAYOUT_PARTS = ('spaces',)
 
 
 def _saved_entry(data):
@@ -29,6 +35,8 @@ def _load_window(self, window):
     # Keep even the previously selected site unloaded. Reuse an empty tab if
     # one was saved, so launching repeatedly does not accumulate blank tabs.
     tabs = window['tabs']
+    layout = tabs[0].get(_LAYOUT_KEY) if tabs else None
+    original_order = tuple(tabs) if isinstance(layout, dict) and layout else ()
     if tabs:
         blank = None
         for data in tabs:
@@ -43,10 +51,89 @@ def _load_window(self, window):
         blank['active'] = True
         # Preserve saved order within each group when upgrading an older session.
         tabs.sort(key=lambda data: not (_saved_entry(data) or {}).get('pinned'))
-    return _load_window._pinned_original(self, window)
+    if not original_order:
+        return _load_window._pinned_original(self, window)
+    # Pin sorting and lazy blank creation can change indexes during restore.
+    # Match the actual native tabs to their original records, never by URL.
+    self._zen_loading_tabs = loaded = {}
+    try:
+        _load_window._pinned_original(self, window)
+    finally:
+        del self._zen_loading_tabs
+    restored = [loaded[id(record)] for record in original_order]
+    win = objreg.window_registry[restored[0].win_id]
+    for name in _LAYOUT_PARTS:
+        if name in layout:
+            getattr(win, '_zen_' + name).restore(layout[name], restored)
+
+
+def _cached_site_png(profile, url):
+    """Read a page or its same-origin homepage's favicon from this profile only."""
+    if profile.isOffTheRecord() or not profile.persistentStoragePath():
+        return None
+    db = Path(profile.persistentStoragePath()) / 'Favicons'
+    if not db.is_file():
+        return None
+    page = QUrl(url)
+    if page.scheme() not in ('https', 'http'):
+        return None
+    page.setFragment(None)
+    root = page.adjusted(QUrl.UrlFormattingOption.RemoveQuery | QUrl.UrlFormattingOption.RemoveUserInfo)
+    root.setPath('/')
+    encoded = page.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+    try:
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=0)) as conn:
+            row = conn.execute(
+                'SELECT b.image_data FROM icon_mapping m JOIN favicon_bitmaps b USING (icon_id) '
+                'WHERE m.page_url IN (?, ?) AND b.width BETWEEN 1 AND 256 AND b.height BETWEEN 1 AND 256 '
+                'ORDER BY m.page_url=? DESC, abs(b.width - 32) LIMIT 1',
+                (encoded, root.toString(QUrl.ComponentFormattingOption.FullyEncoded), encoded)).fetchone()
+            return row[0] if row else None
+    except sqlite3.OperationalError:
+        # Optional Chromium-owned cache may be locked or use a different schema.
+        return None
+
+
+def _restore_tab_icon(tab):
+    """Restore a site-supplied logo without waking or making a request to the site."""
+    saved = getattr(tab, '_pinned_restore', None)
+    if saved is None or not tab.data.should_show_icon():
+        return
+    win = objreg.window_registry.get(tab.win_id)
+    if win is None:
+        return
+    tabs = win.tabbed_browser.widget
+    index = tabs.indexOf(tab)
+    if index < 0 or not tabs.tabIcon(index).isNull():
+        return
+    png = saved.get('zen-tab-png') or saved.get('zen-pin-png')  # Older saved pins.
+    if not png and (entry := _saved_entry(saved)):
+        png = _cached_site_png(tab._widget.page().profile(), entry['url'])
+    if isinstance(png, bytes):
+        image = QPixmap()
+        if image.loadFromData(png, 'PNG'):
+            tabs.setTabIcon(index, QIcon(image))
+
+
+def _saved_tab_png(tab, tabs):
+    icon = tabs.tabIcon(tabs.indexOf(tab))
+    if icon.isNull():
+        return None
+    key = icon.cacheKey()
+    cached = getattr(tab, '_zen_encoded_icon', None)
+    if cached is None or cached[0] != key:
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        if not icon.pixmap(32, 32).save(buffer, 'PNG'):
+            return None
+        cached = tab._zen_encoded_icon = (key, bytes(buffer.data()))
+    return cached[1]
 
 
 def _load_tab(self, tab, data):
+    loading = getattr(self, '_zen_loading_tabs', None)
+    if loading is not None:
+        loading[id(data)] = tab
     # In 3.7.0 the WebEngine history workaround bypasses session.lazy_restore.
     # Keep the saved entry without issuing any navigation until selection.
     entry = _saved_entry(data)
@@ -60,6 +147,7 @@ def _load_tab(self, tab, data):
     page.setVisible(False)
     page.setLifecycleState(_DISCARDED)
     tab.title_changed.emit(entry['title'])
+    _restore_tab_icon(tab)
 
 
 def _save_tab(self, tab, active, with_history=True):
@@ -67,16 +155,39 @@ def _save_tab(self, tab, active, with_history=True):
     # across autosave, quit and restart, even if none have been selected.
     saved = getattr(tab, '_pinned_restore', None)
     if saved is None:
-        return _save_tab._pinned_original(self, tab, active, with_history)
-    entries = saved['history'] if with_history else [_saved_entry(saved)]
-    result = {'history': [dict(entry, pinned=tab.data.pinned) for entry in entries]}
-    if active:
-        result['active'] = True
+        result = _save_tab._pinned_original(self, tab, active, with_history)
+    else:
+        entries = saved['history'] if with_history else [_saved_entry(saved)]
+        result = {'history': [dict(entry, pinned=tab.data.pinned) for entry in entries]}
+        if active:
+            result['active'] = True
+    # Attach metadata once per window to its first real tab. Native session
+    # saving controls privacy, atomic writes, and whether the window is saved.
+    win = objreg.window_registry[tab.win_id]
+    browser = win.tabbed_browser
+    if not win.is_private and tab.data.should_show_icon():
+        if png := _saved_tab_png(tab, browser.widget):
+            result['zen-tab-png'] = png
+    if browser.widget.widget(0) is tab:
+        tabs = browser.widgets()
+        layout = {}
+        for name in _LAYOUT_PARTS:
+            controller = getattr(win, '_zen_' + name, None)
+            if controller is not None and (data := controller.snapshot(tabs)):
+                layout[name] = data
+        if layout:
+            result[_LAYOUT_KEY] = layout
     return result
 
 
+def _visible_split(tab):
+    controller = getattr(objreg.window_registry.get(tab.win_id), '_zen_splits', None)
+    return controller is not None and controller.is_visible(tab)
+
+
 def _discard(browser, tab):
-    if browser.is_shutting_down or tab.pending_removal or tab is browser.widget.currentWidget():
+    if (browser.is_shutting_down or tab.pending_removal
+            or tab is browser.widget.currentWidget() or _visible_split(tab)):
         return False
     page = tab._widget.page()
     if not page.isVisible():
@@ -95,7 +206,7 @@ def _lifecycle_changed(browser, tab, state):
     index = tabs.indexOf(tab)
     if index != -1:
         bar = tabs.tab_bar()
-        bar.update(bar.tabRect(index))
+        bar.update(bar._zen_rail_rect(index))
 
 
 def _set_pinned(tab, pinned):
@@ -113,10 +224,14 @@ def _set_pinned(tab, pinned):
     # A new pin goes after the existing pins; an unpin leads the regular tabs.
     target = count - 1 if pinned else count
     bar = tabs.tab_bar()
+    spaces = getattr(bar, '_zen_spaces', None)
+    if spaces is not None:
+        spaces.pin_changed(tab)
     if index != target:
         bar.moveTab(index, target)
     bar.refresh()
     bar.on_current_changed()
+    _restore_tab_icon(tab)
 
 
 def _insert_tab(tabs, idx, page, icon_or_text, text_or_empty=None):
@@ -145,6 +260,7 @@ class _PinnedTabs(QObject):
         self._group()
 
     def _watch_tab(self, tab, _index=None):
+        _restore_tab_icon(tab)  # Also hydrate tabs already asleep across :config-source.
         if hasattr(tab, '_zen_discarded'):
             return
         page = tab._widget.page()
@@ -176,21 +292,31 @@ class _PinnedTabs(QObject):
             self._order_dirty = False
             self._order_timer.stop()
             self.bar.refresh()
+        spaces = getattr(self.bar, '_zen_spaces', None)
+        if spaces is not None:
+            spaces.regroup()
 
     def switch(self, tab):
         previous = self.current
         self.current = tab
-        if (previous is not None and previous is not tab and not previous.pending_removal
-                and not hasattr(previous, '_pinned_restore')):
-            timer = getattr(previous, '_pinned_idle_timer', None)
-            if timer is None:
-                timer = QTimer(previous)
-                timer.setSingleShot(True)
-                timer.setTimerType(Qt.TimerType.PreciseTimer)
-                timer.timeout.connect(partial(_discard, self.browser, previous))
-                previous._pinned_idle_timer = timer
-            timer.start(IDLE_MS)
+        if previous is not None and previous is not tab:
+            self.background(previous)
+        if self.wake(tab):
+            tab.setFocus()
 
+    def background(self, tab):
+        if tab.pending_removal or hasattr(tab, '_pinned_restore'):
+            return
+        timer = getattr(tab, '_pinned_idle_timer', None)
+        if timer is None:
+            timer = QTimer(tab)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
+            timer.timeout.connect(partial(_discard, self.browser, tab))
+            tab._pinned_idle_timer = timer
+        timer.start(IDLE_MS)
+
+    def wake(self, tab):
         timer = getattr(tab, '_pinned_idle_timer', None)
         if timer is not None:
             timer.stop()
@@ -203,7 +329,8 @@ class _PinnedTabs(QObject):
                 entry['pinned'] = tab.data.pinned
             _load_tab._pinned_original(sessions.session_manager, tab, saved)
             tab._widget.show()
-            tab.setFocus()
+            return True
+        return False
 
 
 def _install(window):
@@ -241,6 +368,8 @@ def tab_unload(win_id, number: int = None):
         raise cmdutils.CommandError('No current tab.' if number is None
                                     else f'No tab #{number} in this window.')
     tab = tabs.widget(index)
+    if _visible_split(tab):
+        raise cmdutils.CommandError('Switch away from the split before unloading either pane.')
     page = tab._widget.page()
     if hasattr(tab, '_pinned_restore') or page.lifecycleState() == _DISCARDED:
         message.info(f'Tab #{index + 1} is already unloaded.')
@@ -277,8 +406,9 @@ def pinned_tab_focus(win_id, number: int):
         raise cmdutils.CommandError('Pinned tab numbers start at 1.')
     tabs = objreg.get('tabbed-browser', scope='window', window=win_id).widget
     remaining = number
+    bar = tabs.tab_bar()
     for index in range(tabs.count()):
-        if tabs.widget(index).data.pinned:
+        if tabs.widget(index).data.pinned and bar.isTabVisible(index):
             remaining -= 1
             if remaining == 0:
                 tabs.setCurrentIndex(index)
