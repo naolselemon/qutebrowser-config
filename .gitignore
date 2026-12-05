@@ -6,6 +6,7 @@ __pycache__/
 !/config/omarchy_theme.py
 !/config/palette.toml
 !/config/pinned_tabs.py
+!/config/research_trails.py
 !/config/ui_chrome.py
 !/config/ui_downloads.py
 !/config/ui_motion.py
