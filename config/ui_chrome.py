@@ -115,6 +115,12 @@ def _tab_is_sleeping(tab):
     return getattr(tab, '_zen_discarded', False) or hasattr(tab, '_pinned_restore')
 
 
+def _rail_trail_root(tab):
+    if tab is not None and not tab.data.pinned:
+        return getattr(tab, '_zen_trail_root', None)
+    return None
+
+
 def _backtrack_tab(bar):
     marker = getattr(bar, '_zen_backtrack_mark', None)
     return marker.tab if marker is not None else None
@@ -138,7 +144,8 @@ def _draw_tab_rail(option, layouts, painter):
     selected = bool(option.state & QStyle.StateFlag.State_Selected)
     hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
     bar = option.styleObject
-    tab = bar._tab_widget().widget(option.tabIndex) if isinstance(bar, QTabBar) else None
+    tabs = bar._tab_widget() if isinstance(bar, QTabBar) else None
+    tab = tabs.widget(option.tabIndex) if tabs is not None else None
     rect = QRectF(option.rect)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -158,13 +165,21 @@ def _draw_tab_rail(option, layouts, painter):
         if has_icon:
             radius = min(max(well.width(), well.height()) / 2 + 2, rect.height() / 2 - 2)
         rail = _tint(foreground, 0.27)
+        root = _rail_trail_root(tab)
+        related = root is not None and root == _rail_trail_root(tabs.currentWidget())
+        above = related and root == _rail_trail_root(tabs.widget(option.tabIndex - 1))
+        below = related and root == _rail_trail_root(tabs.widget(option.tabIndex + 1))
         position = QStyleOptionTab.TabPosition
         upper = center.y() - radius - 1
         lower = center.y() + radius + 1
         if upper > rect.top() and option.position not in (position.Beginning, position.OnlyOneTab):
-            painter.fillRect(QRectF(center.x() - 0.5, rect.top(), 1, upper - rect.top()), rail)
+            w = 2 if above else 1
+            painter.fillRect(QRectF(center.x() - w / 2, rect.top(), w, upper - rect.top()),
+                             _tint(accent, 0.8) if above else rail)
         if lower < rect.bottom() and option.position not in (position.End, position.OnlyOneTab):
-            painter.fillRect(QRectF(center.x() - 0.5, lower, 1, rect.bottom() - lower), rail)
+            w = 2 if below else 1
+            painter.fillRect(QRectF(center.x() - w / 2, lower, w, rect.bottom() - lower),
+                             _tint(accent, 0.8) if below else rail)
 
         # Carry the native load/error color on the rail instead of drawing a second marker.
         indicator = option.palette.base().color()
@@ -181,6 +196,13 @@ def _draw_tab_rail(option, layouts, painter):
         painter.setBrush(accent if selected and not has_icon and not sleeping
                          else Qt.BrushStyle.NoBrush)
         painter.drawEllipse(center, radius, radius)
+        if related and not selected:
+            # Leave the sleep/error ring intact. A crescent still identifies
+            # related tabs when unrelated rows separate them on the rail.
+            outer = radius + 2.5
+            painter.setPen(QPen(accent, 1.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawArc(QRectF(center.x() - outer, center.y() - outer,
+                                   outer * 2, outer * 2), 120 * 16, 120 * 16)
     if not selected and tab is not None and _backtrack_tab(bar) is tab:
         _draw_backtrack_notch(painter, row, accent)
     painter.restore()
