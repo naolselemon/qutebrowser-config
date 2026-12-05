@@ -30,7 +30,7 @@ def _read_animations():
 
 
 class _DesktopAnimations(QObject):
-    """One change subscription for every rail in the browser."""
+    """One cached desktop preference and change subscription for all browser chrome."""
 
     changed = pyqtSignal(bool)
 
@@ -81,6 +81,8 @@ class ChromeMotion(QObject):
         self._running = False
         self._updating = False
         self._expanded = False
+        self._motion = _desktop_animations()
+        self._motion.changed.connect(self._motion_changed)
         runtime_config.instance.changed.connect(self._config_changed)
 
     def _set_visibility(self, expanded):
@@ -106,6 +108,11 @@ class ChromeMotion(QObject):
         self._running = False
         self._restore_effects()
 
+    def _motion_changed(self, enabled):
+        if not enabled and self._running:
+            self._group.stop()
+            self._finish()
+
     def _finish(self):
         self._running = False
         self._set_visibility(self._expanded)
@@ -113,13 +120,6 @@ class ChromeMotion(QObject):
         self._group.clear()
 
     def toggle(self):
-        # Config reloads discard imported modules; PyGObject cannot be safely
-        # reimported there. The desktop CLI reads the same live preference.
-        try:
-            animations = _read_animations()
-        except (OSError, subprocess.SubprocessError) as error:
-            raise cmdutils.CommandError('Cannot read the desktop animation preference') from error
-
         if not self._running:
             self._expanded = (
                 runtime_config.val.tabs.show == 'always'
@@ -129,7 +129,7 @@ class ChromeMotion(QObject):
         self._group.stop()
         self._group.clear()
 
-        if not animations:
+        if not self._motion.enabled:
             self._finish()
             return
 

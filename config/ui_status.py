@@ -1,4 +1,4 @@
-"""Compact native URL identity and real-load charging capsule (qutebrowser 3.7).
+"""Native status-row insert cue, compact URL, and real-load charging capsule (qutebrowser 3.7).
 
 The native URL type still owns security/error colors. Hovered destinations stay
 full-length until unhover, and both addresses have a full tooltip. Ctrl-l remains
@@ -7,15 +7,119 @@ MainWindow._zen_status_install is called by centered_command's lifecycle owner.
 """
 
 import html
-import subprocess
 
 from qutebrowser.api import config as qconfig
-
+from qutebrowser.config import config as runtime_config
+from qutebrowser.keyinput import modeman
 from qutebrowser.mainwindow.mainwindow import MainWindow
-from qutebrowser.qt.core import QEasingCurve, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation
+from qutebrowser.qt.core import (
+    QAbstractAnimation, QEasingCurve, QRectF, QSize, Qt, QTimer, QUrl, QVariantAnimation,
+)
 from qutebrowser.qt.gui import QBrush, QColor, QPainter, QPainterPath, QPen
-from qutebrowser.qt.widgets import QProgressBar, QSizePolicy
-from qutebrowser.utils import log, objreg, usertypes
+from qutebrowser.qt.widgets import QLabel, QProgressBar, QSizePolicy
+from qutebrowser.utils import objreg, usertypes
+
+
+class _InsertIndicator(QLabel):
+    """An inline cue; the native status layout owns its space, never the page."""
+
+    def __init__(self, window, manager):
+        status = window.status
+        super().__init__(status)
+        self._status = status
+        self._manager = manager
+        self.setObjectName('zen-insert-indicator')
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAccessibleName('Insert mode. Escape to leave.')
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.refresh_theme()
+        # Keep both the native text/command stack and configured widgets in place.
+        status._hbox.insertWidget(0, self)
+        self.setVisible(manager.mode == usertypes.KeyMode.insert)
+
+    def refresh_theme(self):
+        text = MainWindow._zen_theme_palette['foreground']
+        self.setText(f'<b>Insert</b>&nbsp; <span style="color: {text}"><small>Esc</small></span>')
+
+    def maybe_hide(self):
+        # Only command/find moved out of the native row. In insert mode the
+        # usual in-mode strategy reserves one native row (at either edge).
+        if (runtime_config.val.statusbar.show == 'in-mode'
+                and self._manager.mode == usertypes.KeyMode.command):
+            self._status.hide()
+        else:
+            type(self._status).maybe_hide(self._status)
+
+    def set_mode_text(self, name):
+        if name in ('insert', 'command'):
+            self._status.txt.setText('')
+        else:
+            type(self._status)._set_mode_text(self._status, name)
+
+    def set_mode_active(self, mode, active):
+        type(self._status).set_mode_active(self._status, mode, active)
+        if mode == usertypes.KeyMode.insert:
+            self.setVisible(active)
+        if active and mode in (usertypes.KeyMode.insert, usertypes.KeyMode.command):
+            self.maybe_hide()
+
+
+def _install_mode_indicators(window, *, connected):
+    status = window.status
+    previous = getattr(status, '_zen_insert_indicator', None)
+    if isinstance(previous, _InsertIndicator):
+        return
+    manager = modeman.instance(window.win_id)
+    fullscreen = window.tabbed_browser.cur_fullscreen_requested
+    if connected:
+        fullscreen.disconnect(status.maybe_hide)
+
+    # Windows opened before the inline cue retain Python closures as both
+    # instance methods and Qt slots. Remove both references before restoring
+    # native mode entry; replacing the page widget alone would still hide us.
+    badge = getattr(window, '_zen_insert_badge', None)
+    if badge is not None:
+        manager.entered.disconnect(status.on_mode_entered)
+        manager.entered.disconnect(badge.sync)
+        manager.left.disconnect(badge.on_leave)
+        del status.on_mode_entered
+        manager.entered.connect(status.on_mode_entered)
+        badge.parentWidget().removeEventFilter(badge)
+        badge.hide()
+        badge.deleteLater()
+        del window._zen_insert_badge
+
+    if previous is not None:
+        status._hbox.removeWidget(previous)
+        previous.hide()
+        previous.deleteLater()
+
+    cue = status._zen_insert_indicator = _InsertIndicator(window, manager)
+    status.maybe_hide = cue.maybe_hide
+    status._set_mode_text = cue.set_mode_text
+    status.set_mode_active = cue.set_mode_active
+    if connected:
+        fullscreen.connect(cue.maybe_hide)
+    if status.txt.text() in ('-- INSERT MODE --', '-- COMMAND MODE --'):
+        status.txt.setText('')
+    cue.maybe_hide()
+
+
+_native_connect_signals = getattr(MainWindow._connect_signals, '_zen_status_original',
+                                  MainWindow._connect_signals)
+
+
+def _connect_signals(window):
+    # The mode manager is initialized between _init_completion and this hook.
+    _install_mode_indicators(window, connected=False)
+    _native_connect_signals(window)
+
+
+_connect_signals._zen_status_original = _native_connect_signals
+MainWindow._connect_signals = _connect_signals
 
 
 def _compact_address(full):
@@ -64,19 +168,6 @@ def _update_compact_url(self):
     self.setAccessibleDescription(full)
 
 
-def _animations_enabled():
-    # Same live desktop preference as ui_motion; no PyGObject imports during
-    # config-source and no polling or subprocesses on progress/animation frames.
-    try:
-        return subprocess.check_output(
-            ['gsettings', 'get', 'org.gnome.desktop.interface', 'enable-animations'],
-            text=True, stderr=subprocess.PIPE, timeout=1,
-        ).strip() == 'true'
-    except (OSError, subprocess.SubprocessError):
-        log.misc.warning('Cannot read desktop animation preference; using static load progress')
-        return False
-
-
 class ChargingCapsule(QProgressBar):
     """One bounded progress animation, fade animation, and single-shot hold."""
 
@@ -91,7 +182,7 @@ class ChargingCapsule(QProgressBar):
         self._phase = 'idle'
         self._display_progress = 0.0
         self._opacity = 1.0
-        self._animations = _animations_enabled()
+        self._motion = MainWindow._zen_desktop_animations()
         self.refresh_theme()
         self._progress_animation = QVariantAnimation(self)
         self._progress_animation.setDuration(160)
@@ -105,6 +196,7 @@ class ChargingCapsule(QProgressBar):
         self._settle_timer.setSingleShot(True)
         self._settle_timer.timeout.connect(self._fade_finished)
         self._connections = []
+        self.bind(self._motion.changed, self._motion_changed)
         self.hide()
 
     def refresh_theme(self):
@@ -143,6 +235,16 @@ class ChargingCapsule(QProgressBar):
         self._settle_timer.stop()
         self._opacity = 1.0
 
+    def _motion_changed(self, enabled):
+        if enabled:
+            return
+        if self._progress_animation.state() == QAbstractAnimation.State.Running:
+            self._progress_animation.stop()
+            self._paint_progress(self.value())
+        if self._fade_animation.state() == QAbstractAnimation.State.Running:
+            self._fade_animation.stop()
+            self._hide_finished()
+
     def _paint_progress(self, value):
         self._display_progress = float(value)
         self.update()
@@ -155,7 +257,7 @@ class ChargingCapsule(QProgressBar):
         value = max(0, min(100, value))
         self.setValue(value)
         self._progress_animation.stop()
-        if animate and self._animations and self.enabled and self.isVisible():
+        if animate and self._motion.enabled and self.enabled and self.isVisible():
             self._progress_animation.setStartValue(self._display_progress)
             self._progress_animation.setEndValue(float(value))
             self._progress_animation.start()
@@ -164,7 +266,6 @@ class ChargingCapsule(QProgressBar):
 
     def on_load_started(self):
         self._cancel()
-        self._animations = _animations_enabled()
         self._phase = 'loading'
         self._set_progress(0, animate=False)
         self.setToolTip('Loading page')
@@ -217,7 +318,7 @@ class ChargingCapsule(QProgressBar):
             self._cancel()
 
     def _fade_finished(self):
-        if self._animations and self.isVisible():
+        if self._motion.enabled and self.isVisible():
             self._fade_animation.setStartValue(1.0)
             self._fade_animation.setEndValue(0.0)
             self._fade_animation.start()
@@ -234,7 +335,6 @@ class ChargingCapsule(QProgressBar):
         self._phase = 'loading' if tab.load_status() == usertypes.LoadStatus.loading else 'idle'
         self._set_progress(tab.progress(), animate=False)
         if self._phase == 'loading':
-            self._animations = _animations_enabled()
             self.setToolTip('Loading page: {}%'.format(tab.progress()))
             self.setAccessibleDescription('Loading page')
             self.setVisible(self.enabled)
@@ -320,6 +420,8 @@ def _install(window):
 
 def _retheme(window):
     window.status.prog.refresh_theme()
+    if hasattr(window.status, '_zen_insert_indicator'):
+        window.status._zen_insert_indicator.refresh_theme()
 
 
 MainWindow._zen_status_retheme = staticmethod(_retheme)
@@ -328,3 +430,4 @@ for _win_id in list(objreg.window_registry):
     _window = objreg.get('main-window', scope='window', window=_win_id, default=None)
     if _window is not None:
         _install(_window)
+        _install_mode_indicators(_window, connected=True)
