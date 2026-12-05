@@ -144,6 +144,7 @@ class _TabResult:
     sleeping: bool = False
     badges: tuple[str, ...] = ()
     glyph: str = ''
+    branch: str | None = None
 
 
 def _tab_location(url):
@@ -267,7 +268,8 @@ def _closed_model(browser, *, render):
     model.add_category(listcategory.ListCategory(_CLOSED_TITLE, entries, sort=False))
     if render:
         model._zen_tab_results = results
-        model._zen_closed_picker = True
+        model._zen_picker_labels = (_CLOSED_TITLE, 'No recently closed tabs',
+                                    'No matching closed tabs')
     return model
 
 
@@ -307,6 +309,73 @@ def _recently_closed(win_id, query=''):
     raise cmdutils.CommandError('That closed tab is no longer available.')
 
 
+_TRAIL_KEY = re.compile(r'@trail/([0-9]{1,20})')
+
+
+def _trail_model(window, *, render):
+    tracker = getattr(window, '_zen_trails', None)
+    entries = []
+    results = {}
+    if tracker is not None:
+        for node_id, title, url, prefix, state in tracker.rows():
+            key = f'@trail/{node_id}'
+            entries.append((key, f'{title} {url}'))
+            if render:
+                results[key] = _TabResult(title or 'Untitled page', url,
+                                          badges=(state,), branch=prefix)
+    # The category searches both fields, but the native view can select only
+    # the ID column. Page-controlled text never becomes command text.
+    model = completionmodel.CompletionModel(column_widths=(100,))
+    model.add_category(listcategory.ListCategory('Research trail', entries, sort=False))
+    if render:
+        model._zen_tab_results = results
+        empty = ('Trails are off in private windows' if window.is_private
+                 else 'No trail for this page')
+        model._zen_picker_labels = ('Research trail', empty,
+                                    'No matching trail pages' if entries else empty)
+        model._zen_trail_picker = True
+    return model
+
+
+def _trail_completion(*, info):
+    return _trail_model(objreg.window_registry[info.win_id], render=True)
+
+
+objects.commands.pop('trail', None)
+
+
+@cmdutils.register(name='trail', maxsplit=0, no_cmd_split=True, no_replace_variables=True)
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+@cmdutils.argument('query', completion=_trail_completion)
+def _trail(win_id, query=''):
+    """Explore the current research trail by title or address."""
+    window = objreg.window_registry[win_id]
+    query = query.strip()
+    if not query:
+        window.status.cmd.cmd_set_text(':trail ')
+        return
+    tracker = getattr(window, '_zen_trails', None)
+    if tracker is None:
+        raise cmdutils.CommandError('No trail is available in this window.')
+    if not query.startswith('@trail/'):
+        model = _trail_model(window, render=False)
+        model.set_pattern(query)
+        first = model.first_item()
+        if not first.isValid():
+            raise cmdutils.CommandError('No matching trail pages.')
+        query = first.data()
+    match = _TRAIL_KEY.fullmatch(query)
+    if match is None or not tracker.activate(int(match[1])):
+        raise cmdutils.CommandError('That trail page is no longer available.')
+
+
+def _accept_trail_click(view, index):
+    if index.parent().isValid() and getattr(index.model(), '_zen_trail_picker', False):
+        # Native selection already put this ID into the editor.
+        if view._cmd.text() == f':trail {index.data()}':
+            view._cmd.command_accept()
+
+
 def _span_categories(view, model):
     if model is not None:
         root = QModelIndex()
@@ -324,6 +393,10 @@ def _install_deck_style(view):
     if not hasattr(view, '_zen_set_model_original'):
         view._zen_set_model_original = view.set_model
     view.set_model = _deck_set_model.__get__(view)
+    if hasattr(view, '_zen_trail_click'):
+        view.doubleClicked.disconnect(view._zen_trail_click)
+    view._zen_trail_click = _accept_trail_click.__get__(view)
+    view.doubleClicked.connect(view._zen_trail_click)
     delegate = view.itemDelegate()
     if not isinstance(delegate, _DeckCompletionDelegate):
         view._delegate = _DeckCompletionDelegate(view)
@@ -332,29 +405,54 @@ def _install_deck_style(view):
     _span_categories(view, view.model())
 
 
-def _draw_tab_result(painter, rect, data, panel, font):
+def _draw_trail_branch(painter, rect, data, panel, child_below):
+    """Draw a continuous fork without putting decoration in the page title."""
+    x, y = rect.left() + 25, rect.center().y()
+    step = min(16, max(6, rect.width() // 30))
+    top, bottom = rect.top(), rect.bottom() + 1
+    painter.setPen(QPen(panel._outline, 1.25))
+    for arm in data.branch[::3]:
+        if arm == '│':
+            painter.drawLine(QPointF(x, top), QPointF(x, bottom))
+        elif arm in '├└':
+            painter.drawLine(QPointF(x, top), QPointF(x, bottom if arm == '├' else y))
+            painter.drawLine(QPointF(x, y), QPointF(x + step, y))
+        x += step
+    if child_below:
+        painter.drawLine(QPointF(x, y), QPointF(x, bottom))
+    accent = QColor(MainWindow._zen_theme_palette['accent'])
+    current = data.badges == ('Current',)
+    painter.setPen(QPen(accent if current else panel._category_text, 1.25))
+    painter.setBrush(accent if current else panel._surface)
+    painter.drawEllipse(QPointF(x, y), 3.8, 3.8)
+    return x + 13
+
+
+def _draw_tab_result(painter, rect, data, panel, font, *, child_below=False):
     palette = MainWindow._zen_theme_palette
     foreground = QColor(palette['foreground'])
     soft = QColor(foreground)
     soft.setAlphaF(.76)
     x, y = rect.left(), rect.center().y()
-    tile = QRectF(x + 19, y - 15, 30, 30)
-    ring = QPen(soft if data.sleeping else panel._outline, 1.2)
-    if data.sleeping:
-        ring.setDashPattern([1, 2.4])
-        ring.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(ring)
-    painter.setBrush(panel._surface)
-    painter.drawEllipse(tile)
-    if data.icon is not None and not data.icon.isNull():
-        data.icon.paint(painter, QRect(round(tile.center().x() - 8), round(y - 8), 16, 16))
+    if getattr(data, 'branch', None) is not None:
+        left = _draw_trail_branch(painter, rect, data, panel, child_below)
     else:
-        initial = data.glyph or data.title[:1].upper()
-        painter.setFont(font)
-        painter.setPen(foreground)
-        painter.drawText(tile, int(Qt.AlignmentFlag.AlignCenter), initial)
-
-    left = tile.right() + 10
+        tile = QRectF(x + 19, y - 15, 30, 30)
+        ring = QPen(soft if data.sleeping else panel._outline, 1.2)
+        if data.sleeping:
+            ring.setDashPattern([1, 2.4])
+            ring.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(ring)
+        painter.setBrush(panel._surface)
+        painter.drawEllipse(tile)
+        if data.icon is not None and not data.icon.isNull():
+            data.icon.paint(painter, QRect(round(tile.center().x() - 8), round(y - 8), 16, 16))
+        else:
+            initial = data.glyph or data.title[:1].upper()
+            painter.setFont(font)
+            painter.setPen(foreground)
+            painter.drawText(tile, int(Qt.AlignmentFlag.AlignCenter), initial)
+        left = tile.right() + 10
     right = rect.right() - 16
     detail_font = QFont(font)
     detail_font.setPixelSize(11)
@@ -430,7 +528,12 @@ class _DeckCompletionDelegate(completiondelegate.CompletionItemDelegate):
         else:
             painter.fillRect(option.rect, panel._surface)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        _draw_tab_result(painter, option.rect, data[index.data()], panel, option.font)
+        row = data[index.data()]
+        child_below = False
+        if getattr(row, 'branch', None) is not None:
+            following = data.get(index.siblingAtRow(index.row() + 1).data())
+            child_below = following is not None and len(following.branch) > len(row.branch)
+        _draw_tab_result(painter, option.rect, row, panel, option.font, child_below=child_below)
         painter.restore()
 
     def _draw_category(self, painter, option, title):
@@ -1020,20 +1123,21 @@ class CenteredCommandBar(QFrame):
         self._native_set_pattern(pattern)
         model = self._completion.model()
         if model is not None:
-            closed = getattr(model, '_zen_closed_picker', False)
-            if closed:
+            labels = getattr(model, '_zen_picker_labels', None)
+            if labels is not None:
                 empty = model.count() == 0
-                model._categories[0].name = (
-                    ('No matching closed tabs' if pattern.strip() else 'No recently closed tabs')
-                    if empty else _CLOSED_TITLE)
-                if empty and runtime_config.val.completion.show == 'always':
+                name, no_entries, no_matches = labels
+                label = no_matches if pattern.strip() else no_entries
+                model._categories[0].name = label if empty else name
+                if (getattr(model, '_zen_trail_picker', False)
+                        or (empty and runtime_config.val.completion.show == 'always')):
                     self._completion.show()
                 self._completion.viewport().update()
             root = QModelIndex()
             for row in range(model.rowCount()):
                 category = model.index(row, 0)
                 empty = model.rowCount(category) == 0 and not model.canFetchMore(category)
-                self._completion.setRowHidden(row, root, empty and not closed)
+                self._completion.setRowHidden(row, root, empty and labels is None)
         self._schedule()
 
     def refresh_theme(self):
@@ -1185,7 +1289,7 @@ def _install(window):
     if apply_scheme is not None:
         apply_scheme()
     for name in ('_zen_chrome_install', '_zen_status_install', '_zen_web_install',
-                 '_pinned_tabs_install', '_zen_download_install'):
+                 '_pinned_tabs_install', '_zen_trails_install', '_zen_download_install'):
         install = getattr(MainWindow, name, None)
         if install is not None:
             install(window)
@@ -1200,7 +1304,7 @@ def _install(window):
         _install_deck_style(window._completion)
         _install_find_lens(panel)
         window._completion.set_pattern = CenteredCommandBar._set_completion_pattern.__get__(panel)
-        if panel._active and window.status.cmd.text().startswith((':tab-select ', ':recently-closed ')):
+        if panel._active and window.status.cmd.text().startswith((':tab-select ', ':recently-closed ', ':trail ')):
             completer = window._completion.findChild(Completer)
             completer._last_before_cursor = None
             completer._timer.start(0)
