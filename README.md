@@ -30,23 +30,36 @@ Reopen qutebrowser.
 
 ## Keybindings
 
-Start in normal mode. Read <kbd>,</kbd> <kbd>g</kbd> as “comma, then g”; a `+` means press the keys together.
+From normal mode, press <kbd>,</kbd> <kbd>g</kbd> in sequence, or keys joined by `+` together. Type `:` commands as shown and press <kbd>Enter</kbd>.
 
-| Group | Keys | Action |
+| Group | Keys or command | Action |
 | :--- | :--- | :--- |
 | **Navigate** | <kbd>o</kbd> / <kbd>Shift</kbd>+<kbd>O</kbd> | Open a URL or search in this tab / a new tab. |
 | | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit the current URL / open the address prompt for a new tab. |
 | | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward on the page. Use <kbd>n</kbd> to repeat, <kbd>Shift</kbd>+<kbd>N</kbd> to reverse. |
+| | `:@google field notes` | Search Google for “field notes” without changing the default engine. |
+| **Command deck** | <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Select the next / previous result. <kbd>Enter</kbd> accepts; <kbd>Esc</kbd> cancels. |
 | **Tabs** | <kbd>g</kbd> <kbd>t</kbd> | Find an open tab by title or address. |
-| | <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pin or unpin the current tab. |
-| | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd> | Jump to a pinned tab. Use <kbd>Alt</kbd>+<kbd>0</kbd> for the tenth pin. |
-| | <kbd>,</kbd> <kbd>u</kbd> / <kbd>u</kbd> | Choose a recently closed tab / undo the last close. |
-| **Split view** | <kbd>,</kbd> <kbd>v</kbd> | Split with a neighboring tab. |
-| | <kbd>,</kbd> <kbd>w</kbd> | Focus the other pane. |
-| **Research** | <kbd>,</kbd> <kbd>g</kbd> | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
-| | <kbd>,</kbd> <kbd>t</kbd> | Retrace the current page’s Research Trail. |
-| **Appearance** | <kbd>,</kbd> <kbd>z</kbd> | Dock the sidebar and status bar, or return to compact mode. |
-| | <kbd>,</kbd> <kbd>d</kbd> | Show or hide the download dock. |
-| | <kbd>,</kbd> <kbd>s</kbd> | Switch between themed and original website colors. |
+| | <kbd>Ctrl</kbd>+<kbd>P</kbd> · `:tab-pin` | Pin or unpin the current tab. |
+| | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd><br>`:pinned-tab-focus 3` | Jump to a pin by its shortcut number. <kbd>Alt</kbd>+<kbd>0</kbd> selects the tenth; the command works beyond ten. |
+| | <kbd>,</kbd> <kbd>u</kbd> / <kbd>u</kbd><br>`:recently-closed atlas` | Choose a recently closed tab / undo the last close. The command restores the first title or address matching “atlas”. |
+| | `:pinned-tabs-status` | List pins in this window and see which are loaded, discarded, or not yet loaded. |
+| | `:tab-unload 4` | Put tab 4 to sleep without closing it. Omit the number for the current tab; switch away from a split before unloading a pane. |
+| **Spaces & subfolders** | `:space-create Work/Docs` | Create `Docs` inside `Work`, including any missing parents. Use `:space-create Work` for just the top-level folder. |
+| | `:space-add Work/Docs` | Move the current tab into this folder, pinning it if needed. Split pairs move together. |
+| | `:space-toggle Work` | Fold or expand the whole branch without switching tabs. Clicking the folder does the same. |
+| | `:space-list` | Show folder paths and pin counts, including pins in subfolders. |
+| | `:space-remove` | Move the current tab or split pair back to the loose pins. It stays pinned. |
+| | `:space-delete Work/Docs` | Delete a folder with no subfolders. Its pins move to the parent, or to the loose pins if you delete a top-level folder. No tabs close. |
+| **Split view** | <kbd>,</kbd> <kbd>v</kbd> · `:tab-split`<br>`:tab-split 4` | Split with an eligible neighbor, or choose window tab 4. Both tabs must be unpinned or in the same pin group. |
+| | <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
+| | `:split-separate` | Return both panes to separate tabs without reloading either page. |
+| **Research** | <kbd>,</kbd> <kbd>g</kbd> · `:glance` | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
+| | <kbd>,</kbd> <kbd>t</kbd> · `:trail` | Browse the current page’s Research Trail. Use `:trail atlas` to jump to a matching page. |
+| **Appearance** | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
+| | <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
+| | <kbd>,</kbd> <kbd>s</kbd> · `:zen-toggle-web` | Switch between themed and original website colors. |
+
+**Reading the numbers:** `:tab-split` and `:tab-unload` count every tab from 1, including folded pins and hidden split partners. `:pinned-tab-focus` uses the shortcut number beneath a pin instead.
 
 [License](LICENSE)
