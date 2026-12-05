@@ -2,9 +2,16 @@
 
 # Qutebrowser Config
 
-A Zen-inspired qutebrowser setup: a pinned shelf and vertical tab rail, a centered command deck, searchable open and recently closed tabs, a Find in Page lens, and a download dock. Restored tabs load when selected; background tabs unload after 30 minutes.
+A Zen-inspired qutebrowser setup with a vertical tab rail, named spaces for pinned tabs, and two live pages side by side in one rail entry. Restored tabs load on selection; hidden tabs unload after 30 minutes.
 
-![Qutebrowser showing the pinned shelf, vertical tab rail, and Tab Switchboard](assets/preview.png)
+## One-minute walkthrough
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/workspace.png">
+  <img src="assets/walkthrough.webp" alt="A captioned tour from stock qutebrowser to pinned folders, the command deck, link previews and a live split workspace.">
+</picture>
+
+[Watch with playback controls (1:00)](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@038742694c3d8aa19ba6ce89775e3abaca70c8a7/assets/walkthrough.mp4) · [Download the MP4 from GitHub](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4) · [Static workspace](assets/workspace.png) · [Tab Switchboard](assets/preview.png)
 
 ## Install on Linux
 
@@ -31,11 +38,23 @@ Launch `qutebrowser`. To update, run `git pull` in the clone, copy the files aga
 | `gt` | Search open tabs by title or address. |
 | `,u` / `u` | Search recently closed tabs in this window / undo the last close immediately. |
 | `/` / `?` | Find in the current page forward / backward; `n` and `N` repeat. |
-| `Ctrl+P` | Pin or unpin the selected tab in normal mode. Drag tabs to reorder within either section. |
+| `Ctrl+P` | Pin or unpin the selected tab in normal mode. Drag regular tabs to reorder below Spaces; releasing over a folder or pin cancels the move. |
 | `Alt+1` … `Alt+0` | Jump to pinned tabs 1–10. |
-| `,d` / `,z` / `,s` | Toggle the download dock / tab rail and status bar / website styling. |
+| `,g` / `,t` | Glance at a hinted link (`Esc` dismisses, `Ctrl+Enter` keeps it) / open Research Trails. |
+| `,v` / `,w` | Split with a neighboring tab / focus the other pane. |
+| `,d` / `,z` / `,s` | Toggle the download dock / lock the sidebar and status bar open or return to compact mode / toggle website styling. |
 
 Use `Tab` and `Shift+Tab` to select command deck results, `Enter` to accept, and `Esc` to dismiss.
+
+In compact mode, brush the sidebar edge and move straight toward a tab. The rail glides over the page and stays open along the window border. Moving back onto the page dismisses it after a short pause; selecting a tab skips the pause. Neither the page nor its split panes change width. Reduced motion skips the slide. `,z` docks the rail instead. Insert mode shows `Insert` and `Esc` in the status bar, outside the page.
+
+**Pinned grid:** Loose pins and each open folder have their own grid, up to three sites across. All tabs use the site's favicon when available. Sleeping tabs can use saved or bundled platform logos without connecting to a logo service. Browser pages show qutebrowser’s mark; unbranded pages use a globe or file symbol. Hover for the title and address; drag pins to reorder within their group.
+
+**Spaces:** `:space-create Work/Docs` creates `Work` and its `Docs` subfolder. `:space-add Work/Docs` files the current tab (or split pair) there. Click a folder or use `:space-toggle Work` to fold its branch without switching pages; each child remembers its own fold state. The badge counts pins throughout the branch. Hover a heading or use `:space-list` to see full paths.
+
+`:space-remove` returns the current pin to the loose shelf. Delete child folders first: `:space-delete Work/Docs` moves its pins up to `Work`; deleting a top-level folder leaves its pins loose. Use `%2F` for a literal `/` and `%25` for `%` in a name. Existing flat folder names are preserved.
+
+**Split tabs:** On an unpinned tab, use the number printed at the right of another unpinned tab: `04` means `:tab-split 4`. These are window positions, so folded pins and hidden split partners still count. Two pins in the same space can also split. Click either pane to work in it; `:split-separate` restores both rail entries without reloading.
 
 Edit `palette.toml` in the installed config directory to customize colors. Omarchy’s active palette takes precedence when present. For live theme changes on Omarchy’s default qutebrowser profile, optionally run `omarchy hook install theme-set hooks/50-qutebrowser` from the clone.
 
