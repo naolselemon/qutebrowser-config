@@ -329,6 +329,10 @@ class _HoverSidebar(QObject):
         if kind in (_Event.MouseMove, _Event.NonClientAreaMouseMove, _Event.Enter):
             buttons = QGuiApplication.mouseButtons() if kind == _Event.Enter else event.buttons()
             self._pointer(event.globalPosition().toPoint(), buttons)
+        elif watched is self.handle and kind == _Event.MouseButtonRelease and self.held and self.press is None:
+            # Child controls (pager and scrollbar) own their grab, not the tab
+            # gesture. Recheck the release point even when no further move arrives.
+            self._pointer(event.globalPosition().toPoint(), event.buttons())
         elif watched is self.bar:
             if kind == _Event.Show:
                 self.bar.raise_()  # Above the entire native stack, including both split pages.
@@ -351,7 +355,7 @@ class _HoverSidebar(QObject):
             else:
                 self.point = None
                 self.blocked = False
-                if self.press is None:
+                if self.press is None and QGuiApplication.mouseButtons() == _NoButton:
                     self._leaving()
         return False
 
