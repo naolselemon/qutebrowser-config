@@ -297,10 +297,14 @@ class _RailViewport(QObject):
         return (first < stop and spaces.paint_rows[first][0][0] <= index <= spaces.paint_rows[stop - 1][0][-1]
                 and index in spaces.grid)
 
-    def remember_folder_place(self):
+    def remember_folder_place(self, renamed=None):
         # Folder edits alone take a snapshot. No bookkeeping on wheel or paint.
         if self.bar.vertical and self.offset:
             self._folder_anchor = self.bar._zen_first_body_item()
+            if renamed is not None and self._folder_anchor is not None:
+                item, gap = self._folder_anchor
+                if isinstance(item, str):
+                    self._folder_anchor = renamed.get(item, item), gap
 
     def heading_strip_top(self, index, band):
         """First heading in a native band; None denotes the trailing empty folders."""

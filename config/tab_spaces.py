@@ -2,6 +2,7 @@
 
 import re
 from collections import defaultdict, namedtuple
+from dataclasses import dataclass
 from itertools import chain, islice
 from weakref import WeakKeyDictionary, ref
 
@@ -15,6 +16,14 @@ from qutebrowser.utils import message, objreg
 
 # Only the moved block, its old slot, and folds opened by this particular drop.
 _Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened')
+
+
+@dataclass
+class _BranchEdit:
+    origin: str
+    destination: str
+    parent: str | None
+    ordinal: int  # Gap among the original parent's surviving children.
 
 
 def _valid_name(name):
@@ -99,16 +108,23 @@ class _Spaces(QObject):
             missing.append((path, parent or None, leaf))
             path = parent
         for path, parent, leaf in reversed(missing):
-            self.names[path] = False
-            self._parents[path] = parent
-            label = leaf.replace('%2F', '/').replace('%25', '%')
-            self.heading_info[path] = (label, 0 if parent is None else self.heading_info[parent][1] + 1)
+            self._append_heading(path, parent, leaf)
 
-    def _index_tree(self):
-        # Only topology edits need to walk the child lists. Siblings retain insertion order.
+    def _append_heading(self, path, parent, leaf, closed=False):
+        self.names[path] = closed
+        self._parents[path] = parent
+        label = leaf.replace('%2F', '/').replace('%25', '%')
+        self.heading_info[path] = (label, 0 if parent is None else self.heading_info[parent][1] + 1)
+
+    def _index_tree(self, inserted=None, ordinal=None):
+        # The published preorder also carries sibling order into the next edit.
         children = defaultdict(list)
-        for path, parent in self._parents.items():
-            children[parent].append(path)
+        for path in self.names:
+            children[self._parents[path]].append(path)
+        if ordinal is not None:
+            siblings = children[self._parents[inserted]]
+            siblings.remove(inserted)
+            siblings.insert(ordinal, inserted)
         stack = list(reversed(children.get(None, ())))
         preorder = {}
         while stack:
@@ -250,7 +266,7 @@ class _Spaces(QObject):
 
     def pin_changed(self, tab):
         if not tab.data.pinned:
-            if self._filing is not None and tab in self._filing.pages:
+            if isinstance(self._filing, _Filing) and tab in self._filing.pages:
                 self._clear_filing()
             self.members.pop(tab, None)
         if not self.changing:
@@ -288,10 +304,10 @@ class _Spaces(QObject):
             raise cmdutils.CommandError(f'No space named “{name}”. Use :space-list or :space-create.')
         return name
 
-    def _remember_place(self):
+    def _remember_place(self, renamed=None):
         view = getattr(self.bar, '_zen_rail_viewport', None)
         if view is not None:
-            view.remember_folder_place()
+            view.remember_folder_place(renamed)
 
     def create(self, text):
         name = self._name(text, new=True)
@@ -302,12 +318,71 @@ class _Spaces(QObject):
         self._changed()
         message.info(f'Created “{name}”. Use :space-add {name} to file a tab.')
 
+    def _sibling_slot(self, path):
+        parent = self._parents[path]
+        siblings = (p for p in self.names if self._parents[p] == parent)
+        return next(i for i, sibling in enumerate(siblings) if sibling == path)
+
+    def _relocate(self, source, target, ordinal):
+        """Rekey today's subtree, never replay an old list of its pins or children."""
+        prefix = source + '/'
+        renamed = {path: target + path[len(source):] for path in self.names
+                   if path == source or path.startswith(prefix)}
+        self._remember_place(renamed)
+        self.previewed = ()
+        guide = getattr(self.bar, '_zen_rail_drop_guide', None)
+        if guide is not None:
+            guide._clear()  # Disarm dwell/release targets from the old tree.
+        same_parent = source.rpartition('/')[0] == target.rpartition('/')[0]
+        for old, new in renamed.items():  # Preorder: the new parent already exists.
+            del self._parents[old]
+            del self.heading_info[old]
+            parent, _, leaf = new.rpartition('/')
+            self._append_heading(new, parent or None, leaf, self.names.pop(old))
+        for tab, path in self.members.items():
+            if path in renamed:
+                self.members[tab] = renamed[path]
+        self._index_tree(target, ordinal)
+        if same_parent:
+            self.refresh_layout()  # A rename never moves a native tab.
+        else:
+            self.regroup()
+        self._changed()
+
+    def _edit_branch(self, source, parent, leaf):
+        target = f'{parent}/{leaf}' if parent is not None else leaf
+        if target == source:
+            raise cmdutils.CommandError(f'Space “{source}” is already there with that name.')
+        if target in self.names:
+            raise cmdutils.CommandError(f'Space “{target}” already exists.')
+        # A missing root guarantees no descendant collisions: every path has all its parents.
+        filing = _BranchEdit(source, target, self._parents[source], self._sibling_slot(source))
+        rename = parent == filing.parent
+        self._clear_filing()
+        self._relocate(source, target, filing.ordinal if rename else None)
+        verb = 'Renamed' if rename else 'Moved'
+        self._offer_undo(filing, f'{verb} “{source}” to “{target}”.')
+
+    def rename(self, source, leaf):
+        source = self._name(source)
+        leaf = _command_path(leaf)
+        if '/' in leaf:
+            raise cmdutils.CommandError('Use one new folder name, with %2F for a literal slash.')
+        self._edit_branch(source, self._parents[source], leaf)
+
+    def move(self, source, parent):
+        source = self._name(source)
+        parent = None if parent == '/' else self._name(parent)
+        if parent is not None and (parent == source or parent.startswith(source + '/')):
+            raise cmdutils.CommandError('Cannot move a space into itself or its descendants.')
+        self._edit_branch(source, parent, source.rpartition('/')[2])
+
     def toggle(self, text):
         name = self._name(text)
         self._remember_place()
         self.previewed = ()
         self.names[name] = not self.names[name]
-        if self._filing is not None:
+        if isinstance(self._filing, _Filing):
             self._filing.opened.discard(name)  # Even toggling twice expresses a newer choice.
         self._index_folds()
         self.refresh_layout()
@@ -318,8 +393,12 @@ class _Spaces(QObject):
         name = self._name(text)
         if name in self._parents.values():
             raise cmdutils.CommandError(f'Space “{name}” has subfolders. Delete its subfolders first.')
-        if self._filing is not None and name in (self._filing.origin, self._filing.destination):
+        filing = self._filing
+        if isinstance(filing, _Filing) and name in (filing.origin, filing.destination):
             self._clear_filing()
+        elif (isinstance(filing, _BranchEdit) and self._parents[name] == filing.parent
+              and self._sibling_slot(name) < filing.ordinal):
+            filing.ordinal -= 1  # Keep the inverse before newly appended siblings, even after deletions.
         self._remember_place()
         self.previewed = ()
         parent = self._parents.pop(name)
@@ -349,7 +428,7 @@ class _Spaces(QObject):
             return
         self._remember_place()
         pages = self._pages(current)
-        if self._filing is not None and current in self._filing.pages:
+        if isinstance(self._filing, _Filing) and current in self._filing.pages:
             self._clear_filing()
         self._file(pages, name)
         self._changed()
@@ -405,8 +484,12 @@ class _Spaces(QObject):
                 and tab.data.pinned and self.tabs.indexOf(tab) >= 0)
 
     def _filing_live(self, filing):
-        return (not self.browser.is_shutting_down
-                and (filing.origin is None or filing.origin in self.names)
+        if self.browser.is_shutting_down:
+            return False
+        if isinstance(filing, _BranchEdit):
+            return (filing.destination in self.names and filing.origin not in self.names
+                    and (filing.parent is None or filing.parent in self.names))
+        return ((filing.origin is None or filing.origin in self.names)
                 and (filing.destination is None or filing.destination in self.names)
                 and all(self._live_pin(t) and self.name_of(t) == filing.destination for t in filing.pages)
                 and self._pages(filing.pages[0]) == filing.pages)
@@ -416,11 +499,21 @@ class _Spaces(QObject):
         if filing is None:
             return
         self._filing = None
-        self.bar.tabMoved.disconnect(self._filed_page_moved)
-        for tab in filing.pages:
-            if not sip.isdeleted(tab):
-                tab.shutting_down.disconnect(self._clear_filing)
+        if isinstance(filing, _Filing):
+            self.bar.tabMoved.disconnect(self._filed_page_moved)
+            for tab in filing.pages:
+                if not sip.isdeleted(tab):
+                    tab.shutting_down.disconnect(self._clear_filing)
         self.window._messageview.clear_filing()
+
+    def _offer_undo(self, filing, text):
+        self._filing = filing
+        if isinstance(filing, _Filing):
+            for page in filing.pages:
+                page.shutting_down.connect(self._clear_filing)
+            self.bar.tabMoved.connect(self._filed_page_moved)
+        # A late click on a replaced card must never consume the newer receipt.
+        self.window._messageview.show_filing(text, lambda: self._filing is filing and self.undo_filing())
 
     def _filed_page_moved(self, old, new):
         filing = self._filing
@@ -457,6 +550,9 @@ class _Spaces(QObject):
         self._clear_filing()
         if not self._filing_live(filing):
             return False
+        if isinstance(filing, _BranchEdit):
+            self._relocate(filing.destination, filing.origin, filing.ordinal)
+            return True
         self._remember_place()
         if filing.opened:
             for path in filing.opened:
@@ -509,16 +605,11 @@ class _Spaces(QObject):
             ordinal += 1
         filing = _Filing(pages, origin, path, previous, following, ordinal, opened)
         self._file(pages, path, start)
-        self._filing = filing
-        for page in pages:
-            page.shutting_down.connect(self._clear_filing)
-        self.bar.tabMoved.connect(self._filed_page_moved)
         self._changed()
         what = 'split' if len(pages) == 2 else 'pin'
         where = 'the loose shelf' if path is None else f'“{path}”'
         text = f'Reordered {what} in {where}.' if origin == path else f'Moved {what} to {where}.'
-        # A late click on a replaced card must never consume the newer receipt.
-        self.window._messageview.show_filing(text, lambda: self._filing is filing and self.undo_filing())
+        self._offer_undo(filing, text)
         return True
 
     def snapshot(self, tabs):
@@ -606,15 +697,40 @@ def _at(win_id):
     return objreg.get('main-window', scope='window', window=win_id)._zen_spaces
 
 
-def _space_names(*, info):
+def _space_choices(title, names):
     from qutebrowser.completion.models import completionmodel, listcategory
     model = completionmodel.CompletionModel()
-    names = _at(info.win_id).names
-    model.add_category(listcategory.ListCategory('Pinned spaces', ((name,) for name in names)))
+    model.add_category(listcategory.ListCategory(title, ((name,) for name in names)))
     return model
 
 
-for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list', 'space-toggle', 'space-undo'):
+def _space_names(*, info):
+    return _space_choices('Pinned spaces', _at(info.win_id).names)
+
+
+def _space_parents(source, *, info):
+    from qutebrowser.misc import split
+
+    # The completer passes the preceding token *with* its native quotes.
+    source, = split.split(source)
+    names = _at(info.win_id).names
+
+    def parents():
+        if source not in names:
+            return
+        leaf = source.rpartition('/')[2]
+        if leaf not in names:
+            yield '/'
+        subtree = source + '/'
+        for parent in names:
+            if parent != source and not parent.startswith(subtree) and parent + '/' + leaf not in names:
+                yield parent
+
+    return _space_choices('Destination parent (/ = root)', parents())
+
+
+for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list',
+              'space-toggle', 'space-rename', 'space-move', 'space-undo'):
     objects.commands.pop(_name, None)
 
 
@@ -657,12 +773,29 @@ def space_delete(win_id, name: str):
     _at(win_id).delete(name)
 
 
+@cmdutils.register(no_cmd_split=True, no_replace_variables=True)
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+@cmdutils.argument('source', completion=_space_names)
+def space_rename(win_id, source: str, new_leaf: str):
+    """Rename a folder in place. Quote spaced arguments; %2F and %25 are literal slash and percent."""
+    _at(win_id).rename(source, new_leaf)
+
+
+@cmdutils.register(no_cmd_split=True, no_replace_variables=True)
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+@cmdutils.argument('source', completion=_space_names)
+@cmdutils.argument('dest_parent', completion=_space_parents)
+def space_move(win_id, source: str, dest_parent: str):
+    """Move a folder under an existing parent, or / for root. Quote paths containing spaces."""
+    _at(win_id).move(source, dest_parent)
+
+
 @cmdutils.register()
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 def space_undo(win_id):
-    """Undo the most recent pin or split drop in this window."""
+    """Undo this window's last pin/split drop, folder rename, or folder move."""
     if not _at(win_id).undo_filing():
-        raise cmdutils.CommandError('No filing move to undo in this window.')
+        raise cmdutils.CommandError('No filing move or folder edit to undo in this window.')
 
 
 @cmdutils.register()

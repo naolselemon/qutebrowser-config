@@ -335,7 +335,7 @@ def exercise():
                 offset = target
 
         def backing():
-            return frame().copy(0, top, bar.width(), 9)
+            return frame().copy(0, top, bar.width(), 16)
 
         # Reduced motion holds each completed sheet for the whole next item.
         # Count changed pixels relative to home: merely recoloring a single
@@ -351,6 +351,15 @@ def exercise():
         footprint = [sum(image.pixel(x, y) != base.pixel(x, y)
                          for x in range(base.width()) for y in range(base.height())) for image in settled]
         assert footprint[0] == 0 < footprint[1] < footprint[2] < footprint[3], footprint
+        # Both the front and the accumulating sheets have a raised index tab
+        # at the top left, rather than a straight slab with a dangling foot.
+        def skyline(image, x):
+            return next(y for y in range(image.height()) if image.pixel(x, y) != image.pixel(4, y))
+
+        crest, shoulder = base.width() // 5, base.width() * 2 // 3
+        for image in (base, settled[-1]):
+            assert skyline(image, crest) + 4 <= skyline(image, shoulder), 'No upright folder silhouette'
+        assert skyline(settled[-1], crest) < skyline(base, crest), 'Upper tabs did not accumulate'
         # A single growing slab also covers more pixels. Distinct paper rims
         # alternate light and dark across a vertical cut through the pile.
         column = [settled[-1].pixelColor(base.width() // 2, y).lightness() for y in range(base.height())]
@@ -364,7 +373,7 @@ def exercise():
         move(QPoint(bar.width() + 20, seam))  # Compare paper ink, not station hover.
         # End where the independently measured moving flap starts, not at
         # its old resting rim. The labels, buttons and station dots stay fixed.
-        station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 10 - (top + 10))
+        station_face = frame().copy(12, top + 16, bar.width() - 24, seam - 10 - (top + 16))
         pins_at_home = frame().copy(0, 0, bar.width(), top)
         # Measure the actual ink between the front edge and connector. Both
         # words need paper above and below, and room at the outside edges.
@@ -376,7 +385,7 @@ def exercise():
             glyph_pixels = [(x, y) for y in range(2, track_y - 4) for x in xs
                             if station_face.pixel(x, y) != face_paper]
             assert glyph_pixels, 'Missing header label'
-            assert all(6 <= x < station_face.width() - 6 and 6 <= y <= track_y - 7
+            assert all(6 <= x < station_face.width() - 6 and 3 <= y <= track_y - 7
                        for x, y in glyph_pixels), 'Header label crowds the paper edge or track'
         # In a four-folder cabinet the count has four separate ink marks
         # opposite the origin station. Sample above/below the connector line.
@@ -387,9 +396,8 @@ def exercise():
             return sum(on and (i == 0 or not occupied[i - 1]) for i, on in enumerate(occupied))
 
         assert 4 in [dot_runs(y) for y in range(track_y - 2, track_y + 3)], 'Missing station dots below count'
-        # At rest the flat-ended folder tab points down into the body. As
-        # the row docks, the front retracts towards the spine; the label
-        # and station targets above it do not move.
+        # A passing row parts the straight lower edge only at the rail.
+        # Label, station targets and the far end of the edge stay put.
         paper = QColor(window._zen_theme_palette['lighter_background']).rgba()
 
         def lip(image):
@@ -397,9 +405,7 @@ def exercise():
                     for x in range(14, bar.width() - 14)]
 
         closed_profile = lip(frame())
-        tongue = max(closed_profile)
-        land = [x + 14 for x, y in enumerate(closed_profile) if y == tongue]
-        assert tongue >= closed_profile[-1] + 4 and len(land) >= 7, 'Missing inverted folder tab'
+        assert min(closed_profile) == max(closed_profile), 'Resting edge is not straight'
         clearance = (centers[1] - centers[0] + 1) // 2
         late = clearance - 3
         positions = [0, *(center + dx for center in centers + regular
@@ -408,10 +414,10 @@ def exercise():
         for position in positions:
             travel(position)
             image = frame()
-            outward[position] = image.copy(0, top, bar.width(), 9)
+            outward[position] = image.copy(0, top, bar.width(), base.height())
             assert mark(loose) == pin_at_home and root_title() == title_at_home
             assert image.copy(0, 0, bar.width(), top) == pins_at_home
-            current_face = image.copy(12, top + 10, station_face.width(), station_face.height())
+            current_face = image.copy(12, top + 16, station_face.width(), station_face.height())
             assert current_face == station_face, 'Opening the flap shifted the header'
             profiles[position] = lip(image)
         for center in centers + regular:
@@ -419,6 +425,7 @@ def exercise():
             crest = min(opened)
             throat = [x + 14 for x, y in enumerate(opened) if y == crest]
             mouth_x = (throat[0] + throat[-1]) / 2
+            assert opened[-len(opened) // 2:] == closed_profile[-len(opened) // 2:], 'Whole edge moved'
             assert max(opened) - crest >= 4 and abs(inlet_strip[0] + docking[0] - mouth_x) < 4, (
                 'Flap missed the incoming rail', mouth_x, docking)
             col = round(mouth_x) - 14
