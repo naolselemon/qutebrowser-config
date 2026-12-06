@@ -5,13 +5,18 @@
 Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
 
 <a name="one-minute-walkthrough"></a>
+<a name="walkthrough"></a>
 
+<a href="https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4">
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/workspace.png">
-  <img src="assets/walkthrough.webp" alt="One-minute tour of the tab rail, nested folders, and two pages open side by side.">
+  <img src="assets/walkthrough.webp" alt="Watch the workspace tour: a full tab rail, batch filing, and two research pages side by side.">
 </picture>
+</a>
 
-[Watch the tour (1:00)](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@038742694c3d8aa19ba6ce89775e3abaca70c8a7/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4) · [Keybindings](#keybindings)
+[**Watch the tour · 5:48**](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4)
+
+Jump to [1:46 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=106.4) · [3:22 Folder focus](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=202.15) · [4:42 Split view](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=282.7) · [Keybindings](#keybindings)
 
 ## Install on Linux
 
