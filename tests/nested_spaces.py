@@ -58,7 +58,7 @@ def exercise():
             raise AssertionError('Expected rejection: ' + command)
 
         def headings():
-            text = rail_text(bar)
+            text = rail_text(bar, body=True)
             rows = sorted(((label, pt) for label, pt in text if label in labels), key=lambda row: row[1].y())
             result = []
             for label, pt in rows:
@@ -207,8 +207,8 @@ def exercise():
         rrun('config-source ' + os.environ['QUTE_TEST_CONFIG'])
         rrun('set tabs.show always')
         bar2 = b2.widget.tab_bar()
-        until(lambda: 'Map' in dict(rail_text(bar2)), 'Reloaded tree never painted')
-        assert 'Field Book' not in dict(rail_text(bar2))
+        until(lambda: 'Map' in dict(rail_text(bar2, body=True)), 'Reloaded tree never painted')
+        assert 'Field Book' not in dict(rail_text(bar2, body=True))
         assert [win2._zen_spaces.names[p] for p in ('Map', branch, deep, other)] == [True] * 4
         rrun('space-toggle Map')
         assert win2._zen_spaces.snapshot(b2.widgets()) == saved_rows

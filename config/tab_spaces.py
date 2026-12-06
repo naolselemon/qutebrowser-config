@@ -46,6 +46,7 @@ class _Spaces(QObject):
         self.heading_info = {}  # Path -> (literal leaf label, depth).
         self.visible_owner = {}  # Path -> its visible heading, even inside a folded branch.
         self.counts = {}  # Path -> all pins in its subtree (including hidden split mates).
+        self.peek_rows = {}  # Closed heading -> first four native indices, including split mates.
         self.members = WeakKeyDictionary()
         self.changing = False
         self.first = self.last = -1
@@ -142,6 +143,7 @@ class _Spaces(QObject):
             return
         counts = dict.fromkeys(self.names, 0)
         folded = set()
+        peek_rows = {}
         heads = {}
         columns = self._columns()
         grid, row = {}, []
@@ -167,11 +169,17 @@ class _Spaces(QObject):
                 loose += 1
             else:
                 counts[name] += 1
-                if visible:
-                    owner = self.visible_owner[name]
-                    heads.setdefault(owner, i)  # First direct pin or first pin hidden by this fold.
-                    if self.is_folded(owner):
+                owner = self.visible_owner[name]
+                if self.is_folded(owner):
+                    if visible:
                         folded.add(i)
+                    rows = peek_rows.get(owner)
+                    if rows is None:
+                        peek_rows[owner] = [i]
+                    elif len(rows) < 4:
+                        rows.append(i)
+                if visible:
+                    heads.setdefault(owner, i)  # First direct pin or first pin hidden by this fold.
             if visible:
                 visible_pins += 1
                 if i not in folded:
@@ -193,6 +201,7 @@ class _Spaces(QObject):
             if parent is not None:
                 counts[parent] += counts[name]
         self.counts = counts
+        self.peek_rows = peek_rows
         before = {}
         pending = []
         for name, count in counts.items():
@@ -223,6 +232,9 @@ class _Spaces(QObject):
         viewport = getattr(self.bar, '_zen_rail_viewport', None)
         if viewport is not None:
             viewport.refresh_layout()
+        peek = getattr(self.bar, '_zen_tab_peek', None)
+        if peek is not None:
+            peek.folder_changed()
 
     def name_of(self, tab):
         return self.members.get(tab) if tab.data.pinned else None

@@ -211,7 +211,7 @@ def exercise():
         QTest.mouseRelease(handle, left, pos=edge('left'))
 
         reveal()
-        folder = bar.mapTo(w, dict(rail_text(bar))['Notes'])
+        folder = bar.mapTo(w, dict(rail_text(bar, body=True))['Notes'])
         for folded in (True, False):
             move(folder)
             QTest.mouseClick(handle, left, pos=folder)

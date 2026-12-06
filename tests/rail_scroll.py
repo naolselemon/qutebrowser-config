@@ -15,6 +15,8 @@ MOTION = ['gsettings', 'set', 'org.gnome.desktop.interface', 'enable-animations'
 
 
 def exercise():
+    from unittest.mock import patch
+    from PyQt6.QtGui import QPainter
     from PyQt6.QtTest import QTest
     from qutebrowser.commands.runners import CommandRunner
     from qutebrowser.qt.core import QPoint, QPointF, Qt, QTimer, QUrl
@@ -91,8 +93,23 @@ def exercise():
         def mark(tab):
             return marks(tab)[0]
 
+        view = bar._zen_rail_viewport
+
         def label(text):
-            return next((p for name, p in rail_text(bar) if name == text and bar.rect().contains(p)), None)
+            return next((p for name, p in rail_text(bar, body=True) if name == text and bar.rect().contains(p)), None)
+
+        def stations():
+            labels = [(name, p) for name, p in rail_text(bar)
+                      if view.cabinet_top() <= p.y() < view.boundary()]
+            return sorted(labels, key=lambda entry: entry[1].x())
+
+        def root_title():
+            return next((p for name, p in stations() if name == 'Spaces'), None)
+
+        def path_labels():
+            labels = [(name, p) for name, p in stations() if not name.isdecimal()]
+            assert not labels or max(p.y() for _, p in labels) - min(p.y() for _, p in labels) <= 2, labels
+            return tuple(name for name, _ in labels)
 
         def click(point):
             assert point is not None and bar.rect().contains(point), ('Not a visible target', point)
@@ -117,10 +134,8 @@ def exercise():
         until(lambda: all(marks(loose, filed, first)) and label('Filed'), 'Initial shelf not painted')
         assert mark(last) is None, 'Body fixture does not overflow'
         pin, tile, row = marks(loose, filed, first)
-        title, heading = label('SPACES'), label('Filed')
-        # The fixed cabinet must not move when scrolling through folder headings.
-        fixed_height = title.y() + 16
-        fixed = frame().copy(0, 0, bar.width(), fixed_height)
+        title, heading = root_title(), label('Filed')
+        assert [name for name, _ in stations()] == ['Spaces', '02']
         changes = []
         tabs.currentChanged.connect(changes.append)
 
@@ -150,7 +165,7 @@ def exercise():
         move(QPoint(edge, grip.geometry().center().y()))
         assert not mark(first) and not mark(last), 'Dragging skipped the middle of the list'
         move(QPoint(edge, grip.geometry().bottom()))
-        assert mark(last) and mark(loose) == pin and label('SPACES') == title
+        assert mark(last) and mark(loose) == pin and root_title() == title
         move(start)
         QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, start))
         assert mark(first) == row and not changes and list(browser.widgets()) == pages
@@ -169,7 +184,7 @@ def exercise():
         p, t, r = marks(loose, filed, first)
         shift = row.y() - r.y()
         assert shift > 0 and t.y() == tile.y() - shift and label('Filed').y() == heading.y() - shift
-        assert p == pin and title == label('SPACES') and fixed == frame().copy(0, 0, bar.width(), fixed_height)
+        assert p == pin and root_title() == title
         assert not changes, ('Trackpad changed tabs', changes)
         click(t)
         assert tabs.currentWidget() is filed, 'Scrolled tile click selected a different tab'
@@ -186,7 +201,6 @@ def exercise():
         # to the start first so the same regular row remains on screen.
         wheel(title, angle=120 * 12)
         until(lambda: mark(first) == row, 'Upward wheel did not return to the top')
-        fixed = frame().copy(0, 0, bar.width(), fixed_height)
         changes.clear()
         wheel(title, angle=-120)
         samples = set()
@@ -194,7 +208,7 @@ def exercise():
             QTest.qWait(10)
             samples.add(mark(first).y())
         assert len(samples) > 1 and min(samples) < row.y(), ('Wheel notch did not animate', samples)
-        assert frame().copy(0, 0, bar.width(), fixed_height) == fixed
+        assert mark(loose) == pin and root_title() == title and not changes
 
         # Reverse an in-flight burst before Qt can paint the queued notches.
         # The first changed frame must move with the new input, in either direction.
@@ -218,37 +232,38 @@ def exercise():
 
         # Park a regular tab at known distances from the fold using actual
         # trackpad input. Compare ink, not internal animation state.
-        view = bar._zen_rail_viewport
         resume = view.offset
         wheel(title, pixels=10000)
         home = mark(first)
         seam = view.boundary()
         assert home is not None
+        inlet_strip = (home.x() - 12, seam - 10, 36, 28)
         def pose(distance):
             wheel(title, pixels=seam + distance - home.y() + view.offset)
-            return frame().copy(home.x() - 2, seam - 5, 36, 15)
+            return frame().copy(*inlet_strip)
 
         entering, tucked, gone = (pose(d) for d in (1, -8, -18))
         accent = QColor(window._zen_theme_palette['accent'])
 
-        def thread_x(image):
-            xs = []
+        def thread_center(image):
+            ink = []
             for y in range(image.height()):
                 for x in range(image.width()):
                     pixel = image.pixelColor(x, y)
                     if pixel != gone.pixelColor(x, y) and max(abs(a - b) for a, b in
                             zip(pixel.getRgb()[:3], accent.getRgb()[:3])) < 32:
-                        xs.append(x)
-            assert xs, 'Missing accent thread beside the folded corner'
-            return sum(xs) / len(xs)
+                        ink.append((x, y))
+            assert ink, 'The incoming connector vanished before reaching the inlet'
+            return tuple(sum(axis) / len(ink) for axis in zip(*ink))
 
-        assert thread_x(tucked) > thread_x(entering) + 4, 'Connector did not travel sideways'
-        assert pose(-8) == tucked and pose(1) == entering, 'Fold did not retrace the same painted positions'
-        assert mark(loose) == pin and label('SPACES') == title and not changes
+        arriving, docking = thread_center(entering), thread_center(tucked)
+        assert docking[1] < arriving[1] - 3, ('Connector did not climb under the header', arriving, docking)
+        assert pose(-8) == tucked and pose(1) == entering, 'Thread did not retrace the same painted positions'
+        assert mark(loose) == pin and root_title() == title and not changes
         pose(-8)
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Reduced motion was not delivered')
-        assert frame().copy(home.x() - 2, seam - 5, 36, 15) != tucked, 'Disabling motion left the thread on screen'
+        assert frame().copy(*inlet_strip) != tucked, 'Disabling motion left the thread on screen'
         wheel(title, pixels=view.offset - resume)
         before = mark(first)
         wheel(title, angle=120)
@@ -290,7 +305,7 @@ def exercise():
 
         point = bottom()
         assert mark(first) is None and mark(filed) is None and label('Filed') is None
-        assert mark(loose) == pin and label('SPACES') == title and not changes
+        assert mark(loose) == pin and root_title() == title and not changes
         click(point)
         assert tabs.currentWidget() is last
         run(f'bind <F6> tab-focus {tabs.indexOf(first) + 1}')
@@ -300,6 +315,114 @@ def exercise():
         steady_key(Qt.Key.Key_F7, last)
         assert mark(loose) == pin and mark(first) is None
 
+        # Four consecutive empty folders provide four known item centers
+        # without selecting a tab. Continue into ordinary rows past the pile's
+        # capacity: new pages should still slip behind the existing edges.
+        names = ('Elm', 'Ash', 'Yew', 'Oak')
+        spaces.restore([{'name': name, 'tabs': []} for name in names], pages)
+        wheel(title, pixels=10000)
+        seam, top = view.boundary(), view.cabinet_top()
+        centers = [label(name).y() - seam for name in names]
+        regular = [mark(tab).y() - seam for tab in (first, pages[4])]
+        step = (centers[1] - centers[0]) // 4
+        pin_at_home, title_at_home = mark(loose), root_title()
+        offset = 0
+
+        def travel(target):
+            nonlocal offset
+            if offset != target:
+                wheel(title, pixels=offset - target)
+                offset = target
+
+        def backing():
+            return frame().copy(0, top, bar.width(), 9)
+
+        # Reduced motion holds each completed sheet for the whole next item.
+        # Count changed pixels relative to home: merely recoloring a single
+        # edge must not stand in for progressively accumulating more paper.
+        base = backing()
+        settled = []
+        for center in centers:
+            travel(center - step)
+            layer = backing()
+            travel(center + step)
+            assert backing() == layer, 'Reduced motion still interpolates a page'
+            settled.append(layer)
+        footprint = [sum(image.pixel(x, y) != base.pixel(x, y)
+                         for x in range(base.width()) for y in range(base.height())) for image in settled]
+        assert footprint[0] == 0 < footprint[1] < footprint[2] < footprint[3], footprint
+        # A single growing slab also covers more pixels. Distinct paper rims
+        # alternate light and dark across a vertical cut through the pile.
+        column = [settled[-1].pixelColor(base.width() // 2, y).lightness() for y in range(base.height())]
+        slopes = [b > a for a, b in zip(column, column[1:]) if a != b]
+        assert sum(a != b for a, b in zip(slopes, slopes[1:])) >= 3, ('No distinct stacked rims', column)
+
+        travel(0)
+        subprocess.run(MOTION + ['true'], check=True)
+        until(lambda: window._zen_desktop_animations().enabled, 'Backing motion was not enabled')
+        changes.clear()
+        move(QPoint(bar.width() + 20, seam))  # Compare paper ink, not station hover.
+        station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 8 - (top + 10))
+        pins_at_home = frame().copy(0, 0, bar.width(), top)
+        # Measure the actual ink between the front edge and connector. Both
+        # words need paper above and below, and room at the outside edges.
+        mid = station_face.width() // 2
+        face_paper = station_face.pixel(mid, 2)
+        track_y = next(y for y in range(3, station_face.height())
+                       if station_face.pixel(mid, y) != face_paper)
+        for xs in (range(mid), range(mid, station_face.width())):
+            glyph_pixels = [(x, y) for y in range(2, track_y - 4) for x in xs
+                            if station_face.pixel(x, y) != face_paper]
+            assert glyph_pixels, 'Missing header label'
+            assert all(6 <= x < station_face.width() - 6 and 6 <= y <= track_y - 7
+                       for x, y in glyph_pixels), 'Header label crowds the paper edge or track'
+        # In a four-folder cabinet the count has four separate ink marks
+        # opposite the origin station. Sample above/below the connector line.
+        def dot_runs(y):
+            background = station_face.pixel(station_face.width() // 2, y)
+            occupied = [station_face.pixel(x, y) != background
+                        for x in range(station_face.width() // 2, station_face.width())]
+            return sum(on and (i == 0 or not occupied[i - 1]) for i, on in enumerate(occupied))
+
+        assert 4 in [dot_runs(y) for y in range(track_y - 2, track_y + 3)], 'Missing station dots below count'
+        # Find the upward cutout in the paper itself. The travelling thread
+        # should meet its throat rather than slide past an unrelated curve.
+        paper = QColor(window._zen_theme_palette['lighter_background']).rgba()
+
+        def lip(image):
+            return [next(y for y in range(seam - 10, seam + 6) if image.pixel(x, y) != paper)
+                    for x in range(14, bar.width() - 14)]
+
+        edge_profile = lip(frame())
+        crest = min(edge_profile)
+        throat = [x + 14 for x, y in enumerate(edge_profile) if y == crest]
+        mouth_x = (throat[0] + throat[-1]) / 2
+        assert max(edge_profile) - crest >= 5 and abs(inlet_strip[0] + docking[0] - mouth_x) < 4, (
+            'Rail and inlet did not meet', mouth_x, docking, inlet_strip)
+        assert all(abs(b - a) <= 2 for a, b in zip(edge_profile, edge_profile[1:])), 'Jagged shoulder'
+        positions = [0, *(center + dx for center in centers + regular for dx in (-step, 0, step))]
+        outward = {}
+        for position in positions:
+            travel(position)
+            image = frame()
+            outward[position] = image.copy(0, top, bar.width(), 9)
+            assert mark(loose) == pin_at_home and root_title() == title_at_home
+            assert image.copy(0, 0, bar.width(), top) == pins_at_home
+            current_face = image.copy(12, top + 10, station_face.width(), station_face.height())
+            assert current_face == station_face and lip(image) == edge_profile, 'Cabinet face or lip moved'
+        for n, center in enumerate(centers[:3]):
+            assert any(outward[center + dx] not in settled[n:n + 2] for dx in (-step, 0, step)), (
+                'A page appeared all at once instead of sliding in', names[n])
+        for center in regular:
+            assert any(outward[center + dx] != outward[center] for dx in (-step, step)), (
+                'Deep ordinary rows stopped moving the backing', center)
+        for position in reversed(positions):
+            travel(position)
+            assert backing() == outward[position], ('Page edges did not retrace', position)
+        assert mark(first).y() == seam + regular[0] and not changes and tabs.currentWidget() is last
+        subprocess.run(MOTION + ['false'], check=True)
+        until(lambda: not window._zen_desktop_animations().enabled, 'Backing motion was not disabled')
+
         # Use painted coordinates, not tab indices: several pins can share a
         # row, and an empty folder can share a native band with another heading.
         spaces.restore([{'name': 'Index', 'tabs': []}, {'name': 'Filed', 'tabs': [1]},
@@ -307,19 +430,15 @@ def exercise():
         wheel(title, pixels=10000)
         seam = bar._zen_rail_viewport.boundary()
 
-        def breadcrumb():
-            return next((s for s, p in rail_text(bar) if s.startswith(('›', '…')) and
-                         view.cabinet_top() <= p.y() < view.boundary()), '')
-
         # Target actual rendered headings and icons. The active tab is the last
         # ordinary tab throughout; selection must not determine the path.
-        stops = [(label('Filed'), ''), (mark(pages[1]), '› Filed'),
-                 (label('Child'), '› Filed'), (mark(filed), '› Filed › Child'),
-                 (label('Later'), ''), (mark(first), '')]
+        stops = [(label('Filed'), ('Spaces',)), (mark(pages[1]), ('Spaces', 'Filed')),
+                 (label('Child'), ('Spaces', 'Filed')), (mark(filed), ('Spaces', 'Filed', 'Child')),
+                 (label('Later'), ('Spaces',)), (mark(first), ('Spaces',))]
         changes.clear()
         for point, expected in stops + stops[::-1]:
             wheel(title, pixels=view.offset + seam - point.y())
-            assert breadcrumb() == expected, (expected, breadcrumb(), point)
+            assert root_title() == title and path_labels() == expected, (expected, stations(), point)
         assert not changes and tabs.currentWidget() is last and mark(loose) == pin
         wheel(title, pixels=10000)
         wheel(title, pixels=seam + 4 - mark(first).y())
@@ -363,28 +482,118 @@ def exercise():
             assert cue.text().startswith('↑') and folder in cue.accessibleDescription()
             changes.clear()
             click(cue.geometry().center())
-            assert not breadcrumb() or (folder == 'Child' and breadcrumb() == '› Filed')
+            trail = path_labels()
+            assert trail == ('Spaces',) or (folder == 'Child' and trail == ('Spaces', 'Filed'))
             assert label(folder) and not compass() and not mark(filed) and not changes
         tabs.setCurrentWidget(last)
         QTest.qWait(25)
 
         # Literal separators in folder names are not extra levels. At the
         # normal width the full trail fits; a compact rail preserves its leaf.
-        spaces.restore([{'path': ['Work', 'A/B%'], 'tabs': [1, 2]}], pages)
+        parent_name, leaf = 'W › X', 'A/B%'
+        article = report.parent / 'reading.html'
+        article.write_text('<title>Reading list</title><body style="height:6000px">Article</body>')
+
+        def start_reading(tab):
+            tab.load_url(QUrl.fromLocalFile(str(article)))
+            until(lambda: bar.page_title(tabs.indexOf(tab)) == 'Reading list', 'Reading fixture did not load')
+            tab.scroller.to_perc(y=65)
+            until(lambda: tab.scroller.pos_px().y() > 500, 'Fixture did not scroll')
+            return tab.scroller.pos_px()
+
+        reading = start_reading(last)
+        bar.setTabIcon(tabs.indexOf(last), icons[last])
+        spaces.restore([{'name': 'Closed', 'tabs': [], 'collapsed': True},
+                        {'path': [parent_name, leaf], 'tabs': [1, 2]}], pages)
+        saved_folders = spaces.snapshot(browser.widgets())
+        changes.clear()
+
+        def heading_tops():
+            # Measure the body headings' own painted rectangles at home, not
+            # the offsets or hit regions computed by the station controller.
+            tops = {}
+            draw = QPainter.drawText
+
+            def trace(p, *args):
+                if (len(args) == 3 and hasattr(args[0], 'top') and args[0].top() >= view.boundary()
+                        and args[1] & Qt.AlignmentFlag.AlignLeft.value):
+                    for name in (parent_name, leaf):
+                        text = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(args[0].width()))
+                        if args[2] == text:
+                            tops[name] = int(args[0].top())
+                return draw(p, *args)
+
+            with patch.object(QPainter, 'drawText', trace):
+                bar.grab()
+            return tops
+
+        def station_dots():
+            dots = []
+            draw = QPainter.drawEllipse
+
+            def trace(p, *args):
+                if (len(args) == 3 and isinstance(args[0], QPointF)
+                        and (not p.hasClipping() or p.clipRegion().contains(args[0].toPoint()))):
+                    center = p.worldTransform().map(args[0]).toPoint()
+                    if view.cabinet_top() <= center.y() < view.boundary():
+                        dots.append(center)
+                return draw(p, *args)
+
+            with patch.object(QPainter, 'drawEllipse', trace):
+                bar.grab()
+            return sorted(dots, key=lambda dot: dot.x())
+
         for width in (186, 116):
             run(f'set tabs.width {width}')
             until(lambda: bar.width() == width, 'Sidebar did not resize')
             wheel(title, pixels=10000)
+            home_tops = heading_tops()
+            home_marker = mark(first)
             wheel(title, pixels=view.boundary() - mark(filed).y())
-            trail = breadcrumb()
-            assert trail.endswith('A/B%') and (width != 186 or trail == '› Work › A/B%'), (width, trail)
+            trail = path_labels()
+            assert trail[-1] == leaf and (width != 186 or trail == ('Spaces', parent_name, leaf)), (width, trail)
+            deep = grip.value()
+            dots = station_dots()
+            labels = dict(stations())
+            blank = QPoint(bar.width() // 2, view.cabinet_top() + 1)
+            click(blank)
+            click(dots[-1] - QPoint(8, 0))  # Bare connector just before the leaf.
+            assert grip.value() == deep, 'Clicking the connector navigated'
+            QTest.mousePress(window.windowHandle(), left, pos=bar.mapTo(window, labels[leaf]))
+            move(blank)
+            QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, blank))
+            assert grip.value() == deep and path_labels() == trail, 'Background or cancelled click navigated'
+
+            # The wide rail is still in reduced motion; every release must
+            # land immediately. Compact mode also exercises a real glide.
+            if width == 116:
+                subprocess.run(MOTION + ['true'], check=True)
+                until(lambda: window._zen_desktop_animations().enabled, 'Station motion was not enabled')
+            targets = [(dots[-1], leaf), (dots[0], None)]
+            if width == 186:
+                targets += [(labels[parent_name], parent_name), (labels['Spaces'], None)]
+            else:
+                targets.append((labels[leaf], leaf))
+            for point, name in targets:
+                wheel(title, pixels=grip.value() - deep)
+                dest = 0 if name is None else home_tops[name] - view.boundary()
+                click(point)
+                if width == 116:
+                    until(lambda: dest < grip.value() < deep, 'Station click did not glide')
+                    until(lambda: grip.value() == dest, 'Station glide missed its heading')
+                assert grip.value() == dest and mark(first) == home_marker - QPoint(0, dest), (
+                    'Station did not land at the painted heading or root', name, dest, grip.value())
+                assert tabs.currentWidget() is last and not changes and last.scroller.pos_px() == reading
+                assert spaces.snapshot(browser.widgets()) == saved_folders
+        subprocess.run(MOTION + ['false'], check=True)
+        until(lambda: not window._zen_desktop_animations().enabled, 'Station motion was not disabled')
         run('set tabs.width 218')
         until(lambda: bar.width() == 218, 'Sidebar width was not restored')
 
-        # Loose-only shelf: no ghost SPACES strip. The body still scrolls
+        # Loose-only shelf: no ghost Spaces strip. The body still scrolls
         # independently even when the wheel gesture starts over its fixed pins.
         spaces.restore([], pages)
-        until(lambda: label('SPACES') is None and all(marks(loose, filed)), 'Loose-only shelf not laid out')
+        until(lambda: root_title() is None and all(marks(loose, filed)), 'Loose-only shelf not laid out')
         loose_points = marks(loose, filed)
         changes.clear()
         for _ in range(80):
@@ -442,20 +651,14 @@ def exercise():
         spaces.restore([{'path': ['Empty', 'Inside'], 'tabs': []}], pages)
         wheel(title, pixels=10000)
         wheel(title, pixels=view.boundary() - label('Inside').y())
-        assert breadcrumb() == '› Empty'
+        assert path_labels() == ('Spaces', 'Empty')
         wheel(title, pixels=-1000)
-        assert not breadcrumb(), 'An empty shelf left a breadcrumb over ordinary tabs'
+        assert path_labels() == ('Spaces',), 'An empty shelf left a folder station over ordinary tabs'
         spaces.restore([], pages)
         tabs.setCurrentWidget(top)
         # Real document at a nonzero reading position. Clicks on either edge
         # must affect neither the selected tab nor the document scroll offset.
-        article = report.parent / 'compass.html'
-        article.write_text('<title>Reading list</title><body style="height:6000px">Article</body>')
-        top.load_url(QUrl.fromLocalFile(str(article)))
-        until(lambda: bar.page_title(0) == 'Reading list', 'Local reading fixture did not load')
-        top.scroller.to_perc(y=65)
-        until(lambda: top.scroller.pos_px().y() > 500, 'Fixture did not scroll')
-        reading_position = top.scroller.pos_px()
+        reading_position = start_reading(top)
         bar.setTabIcon(tabs.indexOf(top), icons[top])
         for _ in range(80):
             wheel(bar.rect().center(), angle=120)
@@ -492,7 +695,7 @@ def exercise():
         window.resize(1000, 2200)
         until(lambda: scroll_handle() is None and mark(top) and mark(end), 'Scrollbar remained when all rows fit')
         assert not compass(), 'Return button remained when all rows fit'
-        report.write_text('Breadcrumb (both directions, nested, folded, empty, narrow and ordinary rows); compass, folded return, quiet handle, anchoring and reduced motion passed.\nPASS\n')
+        report.write_text('Switchyard station navigation, progressive and reversible backing, compass, smooth lip, quiet handle, anchoring and reduced motion passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:
