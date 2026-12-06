@@ -94,6 +94,30 @@ def exercise():
         assert direct(dest) == [existing, existing2] and direct(tail) == [late_pin]
         assert not any(t.data.pinned for t in (blank, solo, left, right))
         same_pair()
+        # Mixed marks in click order; nonconsecutive runs from the same
+        # folder must return to separate slots and ineligible marks stay put.
+        mixed = (late_pin, right, c, loose, existing2, a, c)
+        for action, expected in (
+            (spaces.unfile_batch,
+             [loose, shelf, a, c, existing2, late_pin, b, d, e, existing, blank, solo, left, right]),
+            (spaces.unpin_batch,
+             [shelf, b, d, e, existing, loose, a, c, existing2, late_pin, blank, solo, left, right]),
+        ):
+            assert action(iter(mixed))
+            assert browser.widgets() == expected
+            if action == spaces.unfile_batch:
+                assert direct(None) == [loose, shelf, a, c, existing2, late_pin]
+            else:
+                assert not any(t.data.pinned for t in (loose, a, c, existing2, late_pin))
+            assert not action(mixed)
+            rejects(action, [])
+            same_pair()
+            assert spaces.undo_filing() and browser.widgets() == initial
+            assert direct(None) == [loose, shelf] and direct(src) == [a, b, c, d, e]
+            assert direct(dest) == [existing, existing2] and direct(tail) == [late_pin]
+            assert not spaces.undo_filing()
+            same_pair()
+
         browser.current_tab_changed.disconnect(record_selection)
 
         # An unrelated change can reverse the remaining anchors. Keep each
@@ -187,6 +211,11 @@ def exercise():
         assert clone.undo_filing() and ctabs.widgets() == cloned and clone.snapshot(cloned) == saved
         assert not targets[-1].data.pinned
         assert all(hasattr(t, '_pinned_restore') for t in sleepers)
+        for action in (clone.unfile_batch, clone.unpin_batch):
+            assert action(targets)
+            assert all(hasattr(t, '_pinned_restore') for t in sleepers)
+            assert clone.undo_filing() and ctabs.widgets() == cloned and clone.snapshot(cloned) == saved
+            assert all(hasattr(t, '_pinned_restore') for t in sleepers)
         copy.close()
 
         run('open --private about:blank')
@@ -199,6 +228,46 @@ def exercise():
         assert ps.undo_filing() and not pt.data.pinned and spaces.snapshot(browser.widgets()) == saved
         private.close()
         assert spaces.undo_filing() and spaces.name_of(loose) == src and spaces.name_of(b) == dest
+
+        splits.activate(right)
+        original = browser.widgets()
+        for action in (spaces.unfile_batch, spaces.unpin_batch):
+            selected.clear()
+            browser.current_tab_changed.connect(record_selection)
+            try:
+                assert action([right])
+                assert left.data.pinned == right.data.pinned == (action == spaces.unfile_batch)
+                same_pair()
+                assert spaces.undo_filing() and browser.widgets() == original
+                assert left.data.pinned and right.data.pinned and spaces.name_of(left) == spaces.name_of(right) == dest
+                same_pair()
+            finally:
+                browser.current_tab_changed.disconnect(record_selection)
+
+        # Later edits to survivors belong to the user, including pins created
+        # in the moved tabs' original folder. Undo only re-inserts its own pages.
+        for action in (spaces.unfile_batch, spaces.unpin_batch):
+            assert action([right, b])
+            added = page(dest)
+            bar.moveTab(tabs.indexOf(added), tabs.indexOf(existing))
+            moved = {left, right, b}
+            survivors = [t for t in browser.widgets() if t not in moved]
+            assert spaces.undo_filing()
+            assert [t for t in browser.widgets() if t not in moved] == survivors
+            assert tabs.currentWidget() is added and splits.partner(left) is right
+            assert all(t.data.pinned and spaces.name_of(t) == dest for t in moved)
+
+        # An ordinary receipt member is just as editable as a pin. Moving it
+        # away and back, or repinning it then unpinning, permanently voids Undo.
+        assert spaces.unpin_batch([loose, b])
+        slot = tabs.indexOf(loose)
+        bar.moveTab(slot, tabs.indexOf(b))
+        bar.moveTab(tabs.indexOf(loose), slot)
+        assert not spaces.undo_filing()
+        assert spaces.unpin_batch([existing])
+        existing.set_pinned(True)
+        existing.set_pinned(False)
+        assert not spaces.undo_filing()
         report.write_text('Mixed native filing, split identity, one-shot inverse, stale edits and privacy passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
