@@ -7,15 +7,16 @@ from itertools import chain, islice
 from weakref import WeakKeyDictionary, ref
 
 from qutebrowser.api import cmdutils
+from qutebrowser.keyinput import modeman
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
 from qutebrowser.qt import sip
-from qutebrowser.qt.core import QEvent, QObject, QTimer
-from qutebrowser.utils import message, objreg
+from qutebrowser.qt.core import QEvent, QObject, QTimer, Qt
+from qutebrowser.utils import message, objreg, usertypes
 
 
 # Only the moved block, its old slot, and folds opened by this particular drop.
-_Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened')
+_Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened temporary')
 
 
 @dataclass
@@ -53,6 +54,10 @@ class _Spaces(QObject):
         self.tabs = self.browser.widget
         self.bar = self.tabs.tab_bar()
         self.names = {}  # Canonical path -> own collapsed flag, in shelf preorder.
+        self.focus_root = None
+        self._focus_folds = {}  # Temporary overrides; names always carries the durable flags.
+        self._scope_indices = None  # Native membership, including both halves of a scoped split.
+        self._projected_root = None
         self.previewed = ()  # Spring-open headings, outermost first; never serialized.
         self._folded = set()  # Effective fold flags, indexed with visible_owner.
         self._parents = {}  # Path -> parent or None, in creation order.
@@ -65,6 +70,7 @@ class _Spaces(QObject):
         self.changing = False
         self.first = self.last = -1
         self.pin_total = 0
+        self.shelf_has_pins = False
         self.loose_total = 0
         self.loose_rows = 0
         self.visible_indices = ()  # Includes zero-height folded bands, but not hidden split mates.
@@ -135,22 +141,74 @@ class _Spaces(QObject):
         self._index_folds()
 
     def _index_folds(self):
-        self._folded = {path for path, closed in self.names.items() if closed}
-        self._folded.difference_update(self.previewed)
-        owners = {}
-        for path in self.names:
+        folded, owners = set(), {}
+        preview = set(self.previewed) if self.previewed else ()
+        for path, closed in self.names.items():
             above = owners.get(self._parents[path])
-            owners[path] = above if self.is_folded(above) else path
-        self.visible_owner = owners
+            if self.focus_root is not None:
+                if path != self.focus_root and above is None:
+                    continue
+                closed = path != self.focus_root and self._focus_folds.get(path, closed)
+            if closed and path not in preview:
+                folded.add(path)
+            owners[path] = above if above in folded else path
+        self._folded, self.visible_owner = folded, owners
 
     def is_folded(self, name):
         return name in self._folded
+
+    def outside_focus(self, index):
+        return self._scope_indices is not None and index not in self._scope_indices
+
+    def _clear_drag(self):
+        guide = getattr(self.bar, '_zen_rail_drop_guide', None)
+        self.previewed = ()
+        if guide is not None:
+            guide._clear()
+
+    def focus_folder(self, text):
+        name = self._name(text)
+        if name == self.focus_root:
+            return
+        self._clear_drag()
+        view = getattr(self.bar, '_zen_rail_viewport', None)
+        if hasattr(view, 'begin_folder_focus'):
+            view.begin_folder_focus()
+        entering = self.focus_root is None
+        self.focus_root = name
+        if entering:
+            _FocusKeys.attach(self)
+        self._index_folds()
+        self.refresh_layout()
+
+    def _reset_focus(self):
+        _FocusKeys.detach(self)
+        self.focus_root = None
+        self._focus_folds.clear()
+        if isinstance(self._filing, _Filing) and self._filing.temporary:
+            self._filing.opened.clear()  # Undo can still move the pins after focus ends.
+
+    def _restore_focus_place(self):
+        view = getattr(self.bar, '_zen_rail_viewport', None)
+        if hasattr(view, 'end_folder_focus'):
+            view.end_folder_focus()
+
+    def leave_focus(self):
+        if self.focus_root is None:
+            return False
+        self._clear_drag()
+        self._reset_focus()
+        self._index_folds()
+        self.refresh_layout()
+        self._restore_focus_place()
+        return True
 
     def preview_folders(self, paths):
         """Override durable folds for the drag only. Repeated hits cost no layout."""
         if paths == self.previewed:
             return
-        paths = tuple(path for path in paths if self.names.get(path))
+        paths = tuple(path for path in paths if path in self.visible_owner and path != self.focus_root
+                      and self._focus_folds.get(path, self.names[path]))
         if paths != self.previewed:
             self._remember_place()
             self.previewed = paths
@@ -175,6 +233,8 @@ class _Spaces(QObject):
         paint_rows = []
         group = None
         visible_indices = []
+        scope = set() if self.focus_root is not None else None
+        first_native = -1
         loose_rows = 0
         first = last = -1
         total = loose = 0
@@ -185,15 +245,27 @@ class _Spaces(QObject):
                 continue
             visible = self.bar.isTabVisible(i)
             if visible:
-                visible_indices.append(i)
+                if first_native < 0:
+                    first_native = i
+                if scope is None:
+                    visible_indices.append(i)
             if not tab.data.pinned:
                 continue
             total += 1
             name = self.members.get(tab)
+            if visible:
+                visible_pins += 1  # Painted ordinals stay global, even in a focused subtree.
+            if name is not None:
+                counts[name] += 1
+            if scope is not None:
+                if name not in self.visible_owner:
+                    continue
+                scope.add(i)
+                if visible:
+                    visible_indices.append(i)
             if name is None:
                 loose += 1
             else:
-                counts[name] += 1
                 owner = self.visible_owner[name]
                 if self.is_folded(owner):
                     if visible:
@@ -206,7 +278,6 @@ class _Spaces(QObject):
                 if visible:
                     heads.setdefault(owner, i)  # First direct pin or first pin hidden by this fold.
             if visible:
-                visible_pins += 1
                 if i not in folded:
                     if group != name or len(row) == columns:
                         row = []
@@ -229,23 +300,30 @@ class _Spaces(QObject):
         self.peek_rows = peek_rows
         before = {}
         pending = []
-        for name, count in counts.items():
-            if self.visible_owner[name] != name:
+        for name, owner in self.visible_owner.items():
+            if name != owner:
                 continue
-            pending.append((name, count))
+            pending.append((name, counts[name]))
             if name in heads:
                 before[heads[name]] = tuple(pending)
                 pending.clear()
-        if first < 0 and self.names and visible_indices:
-            # No pins yet: reserve a shelf above (not instead of) the first tab.
-            first = last = visible_indices[0]
+        has_pins = first >= 0
+        if not has_pins and pending and first_native >= 0:
+            # Qt needs a real band to host empty headings. Its own row is
+            # still outside the projection when the empty folder is focused.
+            first = last = first_native
+            if scope is not None:
+                visible_indices.append(first_native)
             before[first] = tuple(pending)
             pending.clear()
         self.visible_indices = tuple(visible_indices)
         self.loose_rows = loose_rows
+        projection_changed = self.focus_root != self._projected_root
+        self._scope_indices, self._projected_root = scope, self.focus_root
+        self.shelf_has_pins = has_pins
         layout = (first, last, total, loose, before, tuple(pending), folded, grid, columns)
-        if layout != (self.first, self.last, self.pin_total, self.loose_total, self.before,
-                      self.after, self.folded_rows, self.grid, self.columns):
+        if projection_changed or layout != (self.first, self.last, self.pin_total, self.loose_total, self.before,
+                                            self.after, self.folded_rows, self.grid, self.columns):
             (self.first, self.last, self.pin_total, self.loose_total, self.before, self.after,
              self.folded_rows, self.grid, self.columns) = layout
             self.paint_rows = paint_rows
@@ -253,6 +331,9 @@ class _Spaces(QObject):
             self.heading_slots = {name: (index, slot) for index, entries in chain(before.items(), ((None, self.after),))
                                   for slot, (name, _) in enumerate(entries)}
             self.bar.refresh()
+            self.bar.update()
+        elif scope is not None and self.paint_rows != paint_rows:
+            self.paint_rows = paint_rows  # Native split visibility outside focus changed the numbering.
             self.bar.update()
         viewport = getattr(self.bar, '_zen_rail_viewport', None)
         if viewport is not None:
@@ -329,10 +410,10 @@ class _Spaces(QObject):
         renamed = {path: target + path[len(source):] for path in self.names
                    if path == source or path.startswith(prefix)}
         self._remember_place(renamed)
-        self.previewed = ()
-        guide = getattr(self.bar, '_zen_rail_drop_guide', None)
-        if guide is not None:
-            guide._clear()  # Disarm dwell/release targets from the old tree.
+        self._clear_drag()
+        if self.focus_root is not None:
+            self.focus_root = renamed.get(self.focus_root, self.focus_root)
+            self._focus_folds = {renamed.get(p, p): flag for p, flag in self._focus_folds.items()}
         same_parent = source.rpartition('/')[0] == target.rpartition('/')[0]
         for old, new in renamed.items():  # Preorder: the new parent already exists.
             del self._parents[old]
@@ -379,15 +460,20 @@ class _Spaces(QObject):
 
     def toggle(self, text):
         name = self._name(text)
+        if name == self.focus_root:
+            return  # The focused root is always open.
         self._remember_place()
         self.previewed = ()
-        self.names[name] = not self.names[name]
-        if isinstance(self._filing, _Filing):
+        temporary = self.focus_root is not None
+        flags = self._focus_folds if temporary else self.names
+        flags[name] = not flags.get(name, self.names[name])
+        if isinstance(self._filing, _Filing) and self._filing.temporary == temporary:
             self._filing.opened.discard(name)  # Even toggling twice expresses a newer choice.
         self._index_folds()
         self.refresh_layout()
         self.bar.update()  # Empty folders also have a disclosure indicator.
-        self._changed()
+        if not temporary:
+            self._changed()
 
     def delete(self, text):
         name = self._name(text)
@@ -400,7 +486,11 @@ class _Spaces(QObject):
               and self._sibling_slot(name) < filing.ordinal):
             filing.ordinal -= 1  # Keep the inverse before newly appended siblings, even after deletions.
         self._remember_place()
-        self.previewed = ()
+        self._clear_drag()
+        ending_focus = name == self.focus_root
+        if ending_focus:
+            self._reset_focus()
+        self._focus_folds.pop(name, None)
         parent = self._parents.pop(name)
         del self.names[name]
         del self.heading_info[name]
@@ -412,6 +502,8 @@ class _Spaces(QObject):
                     self.members[tab] = parent
         self._index_tree()
         self.regroup()
+        if ending_focus:
+            self._restore_focus_place()
         self._changed()
         message.info(f'Deleted “{name}”. Its tabs are still pinned.')
 
@@ -555,8 +647,9 @@ class _Spaces(QObject):
             return True
         self._remember_place()
         if filing.opened:
+            flags = self._focus_folds if filing.temporary else self.names
             for path in filing.opened:
-                self.names[path] = True
+                flags[path] = True
             self._index_folds()
             self.bar.update()
         self._file(filing.pages, filing.origin, self._old_slot(filing))
@@ -566,6 +659,7 @@ class _Spaces(QObject):
     def drop_pin(self, tab, path, neighbor=None, after=False):
         """Drop a native pin or split at a visible, open destination without selecting it."""
         if (not self._live_pin(tab)
+                or (self.focus_root is not None and (path is None or self.name_of(tab) not in self.visible_owner))
                 or (path is not None and (self.visible_owner.get(path) != path or self.is_folded(path)))
                 or (neighbor is not None and (not self._live_pin(neighbor) or self.name_of(neighbor) != path))):
             self.preview_folders(())
@@ -585,11 +679,13 @@ class _Spaces(QObject):
         self._remember_place()
         self._clear_filing()
         opened = set()
+        temporary = self.focus_root is not None
         if self.previewed:
+            flags = self._focus_folds if temporary else self.names
             ancestor = path
             while ancestor is not None:
-                if self.names[ancestor]:  # Valid open destination: only a preview could have opened it.
-                    self.names[ancestor] = False
+                if ancestor in self.previewed:
+                    flags[ancestor] = False
                     opened.add(ancestor)
                 ancestor = self._parents[ancestor]
             self.previewed = ()
@@ -603,7 +699,7 @@ class _Spaces(QObject):
             if not sibling.data.pinned or self.name_of(sibling) != origin:
                 break
             ordinal += 1
-        filing = _Filing(pages, origin, path, previous, following, ordinal, opened)
+        filing = _Filing(pages, origin, path, previous, following, ordinal, opened, temporary)
         self._file(pages, path, start)
         self._changed()
         what = 'split' if len(pages) == 2 else 'pin'
@@ -636,7 +732,10 @@ class _Spaces(QObject):
 
     def restore(self, data, tabs):
         self._clear_filing()
-        self.previewed = ()
+        self._clear_drag()
+        ending_focus = self.focus_root is not None
+        if ending_focus:
+            self._reset_focus()
         self.names.clear()
         self._parents.clear()
         self.heading_info.clear()
@@ -668,6 +767,8 @@ class _Spaces(QObject):
                         self.members.setdefault(tabs[i], name)
         self._index_tree()
         self.regroup()
+        if ending_focus:
+            self._restore_focus_place()
         self.bar.update()  # Restoring an empty folder's fold flag need not change its height.
 
 
@@ -676,6 +777,8 @@ def _install(window):
     if isinstance(old, _Spaces):
         return
     if old is not None:
+        if getattr(old, 'focus_root', None) is not None:
+            old.leave_focus()
         if hasattr(old, '_clear_filing'):
             old._clear_filing()
         tabs = old.browser.widgets()
@@ -729,8 +832,41 @@ def _space_parents(source, *, info):
     return _space_choices('Destination parent (/ = root)', parents())
 
 
+class _FocusKeys(QObject):
+    """Own plain normal-mode Escape only while this window has a focused rail."""
+
+    @classmethod
+    def attach(cls, spaces):
+        keys = cls(spaces)
+        keys.manager = modeman.instance(spaces.window.win_id)
+        spaces._focus_keys = keys
+        objects.qapp.installEventFilter(keys)
+
+    @staticmethod
+    def detach(spaces):
+        keys = spaces._focus_keys
+        objects.qapp.removeEventFilter(keys)
+        keys.deleteLater()
+        spaces._focus_keys = None
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        spaces = self.parent()
+        if (watched is not spaces.window.windowHandle() or self.manager.mode != usertypes.KeyMode.normal
+                or event.key() != Qt.Key.Key_Escape or event.modifiers() != Qt.KeyboardModifier.NoModifier
+                or getattr(getattr(spaces.window, '_zen_glance', None), 'page', None) is not None):
+            return False
+        event.accept()
+        if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            self.manager.clear_keychain()
+            spaces.leave_focus()
+        return True
+
+
 for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list',
-              'space-toggle', 'space-rename', 'space-move', 'space-undo'):
+              'space-toggle', 'space-rename', 'space-move', 'space-undo', 'space-focus', 'space-unfocus'):
     objects.commands.pop(_name, None)
 
 
@@ -756,6 +892,24 @@ def space_add(win_id, name: str):
 def space_toggle(win_id, name: str):
     """Collapse or expand a folder without switching pages."""
     _at(win_id).toggle(name)
+
+
+@cmdutils.register(maxsplit=0, no_cmd_split=True, no_replace_variables=True)
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+@cmdutils.argument('name', completion=_space_names)
+def space_focus(win_id, name: str):
+    """Show only this folder and its descendants in the sidebar; keep the current page."""
+    spaces = _at(win_id)
+    spaces.focus_folder(name)
+    if not spaces.bar.isVisible():
+        spaces.bar.on_current_changed()  # Briefly show a switching rail, without selecting a tab.
+
+
+@cmdutils.register()
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+def space_unfocus(win_id):
+    """Return to the full sidebar at its previous position."""
+    _at(win_id).leave_focus()
 
 
 @cmdutils.register()

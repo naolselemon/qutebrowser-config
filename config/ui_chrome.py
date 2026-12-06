@@ -294,7 +294,7 @@ def _shelf_padding(bar, index):
     bottom = _SHELF_TAIL + _FOLDER_HEADER * len(spaces.after) if index == spaces.last else 0
     if index == spaces.last and spaces.after and not spaces.before:
         bottom += _SPACES_HEADER  # All folders are empty, below the last loose pin.
-    if not spaces.pin_total:  # The anchor is a real, regular tab below the shelf.
+    if not getattr(spaces, 'shelf_has_pins', spaces.pin_total):  # A padding host carries the empty shelf.
         return top + bottom, 0
     return top, bottom
 
@@ -304,7 +304,8 @@ def _pin_size(bar, index, size):
         return size
     top, bottom = _shelf_padding(bar, index)
     spaces = getattr(bar, '_zen_spaces', None)
-    if index in getattr(spaces, 'folded_rows', ()):
+    if (index in getattr(spaces, 'folded_rows', ()) or
+            (getattr(spaces, 'focus_root', None) and spaces.outside_focus(index))):
         # setTabVisible(False) switches away from the active page in Qt.
         # Remove only the row height; keep its folder and shelf padding.
         return QSize(size.width(), top + bottom)
@@ -353,8 +354,10 @@ def _rail_row(bar, index):
     if not bar.vertical:
         return bar.tabRect(index)
     view = _viewport(bar)
+    spaces = getattr(bar, '_zen_spaces', None)
+    if getattr(spaces, 'focus_root', None) and spaces.outside_focus(index):
+        return QRect()  # A focused folder can borrow a hidden tab's band for headings only.
     if bar._tab_pinned(index):
-        spaces = getattr(bar, '_zen_spaces', None)
         if index in getattr(spaces, 'folded_rows', ()):
             return QRect()
         row = getattr(spaces, 'grid', {}).get(index)
@@ -590,6 +593,8 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
 
     current = spaces.tabs.currentWidget()
     active = spaces.visible_owner.get(spaces.name_of(current)) if current is not None else None
+    focus = getattr(spaces, 'focus_root', None)
+    base_depth = spaces.heading_info[focus][1] if focus else 0
     damage = region.boundingRect()
     for name, count, line in _folder_lines(bar, spaces, damage.top(), damage.bottom()):
         if not region.intersects(line):
@@ -600,6 +605,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(QRectF(line.adjusted(3, 2, -3, -2)), 5, 5)
         label, depth = spaces.heading_info[name]
+        depth -= base_depth
         number = str(count)
         badge, compact = _folder_badge(line, number, metrics)
         # Keep the badge and a readable label even in a deep tree. The whole
@@ -619,7 +625,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
             painter.drawPath(branch)
         _draw_folder_icon(painter, x, cy - 6.5, accent, foreground, folded)
         x = line.right() - (0 if compact else 15)
-        if not compact:
+        if not compact and name != focus:
             ink = QPen(accent, 1.35, Qt.PenStyle.SolidLine,
                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(ink)
@@ -648,7 +654,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
 _Stop = namedtuple('_Stop', 'path label x width')
 
 
-def _station_layout(width, count, path, font, headings):
+def _station_layout(width, count, path, font, headings, focus):
     """Keep the leaf and the fitting suffix of its ancestors, with their original paths."""
     root_font = QFont(font)
     root_font.setPixelSize(13)
@@ -660,22 +666,22 @@ def _station_layout(width, count, path, font, headings):
     left = min(22, max(14, (width - 88) // 2))
     right = width - left
     span = max(0, right - left)
-    root = 'Spaces'
+    root = '‹ Spaces' if focus else 'Spaces'
     root_width = root_fm.horizontalAdvance(root) + 1
     tally = '' if path else f'{count:02d}'
     if not path:
         root = root_fm.elidedText(root, Qt.TextElideMode.ElideRight,
                                   max(0, span - fm.horizontalAdvance(tally) - 6))
     elif span - root_width - 8 < min(27, fm.horizontalAdvance(headings[path][0])):
-        root = ''  # The origin dot still identifies Spaces on a very slim rail.
+        root = '‹' if focus else ''  # Keep the way out even on a narrow rail.
     root_width = max(9, root_fm.horizontalAdvance(root) + 1)
-    stops = [_Stop('', root, left, root_width)]
+    stops = [_Stop('/' if focus else '', root, left, root_width)]
     room = span - root_width - 8
     if path and room >= 9:
         leaf = fm.elidedText(headings[path][0], Qt.TextElideMode.ElideMiddle, room)
         labels = [(path, leaf, max(9, fm.horizontalAdvance(leaf) + 1))]
         used = labels[0][2]
-        while parent := path.rpartition('/')[0]:
+        while path != focus and (parent := path.rpartition('/')[0]):
             label = headings[parent][0]
             w = max(9, fm.horizontalAdvance(label) + 1)
             if used + 8 + w > room:
@@ -707,7 +713,10 @@ class _StationButton(QToolButton):
         self.clicked.connect(self._activate)
 
     def _activate(self):
-        self.stations.view.scroll_to_station(self.path)
+        if self.path == '/':
+            self.stations.view.bar._zen_spaces.leave_focus()
+        else:
+            self.stations.view.scroll_to_station(self.path)
 
     def mousePressEvent(self, event):
         self.stations.cancel_press()
@@ -778,14 +787,18 @@ class _StationControls:
         view, bar = self.view, self.view.bar
         spaces = getattr(bar, '_zen_spaces', None)
         shown = bar.vertical and spaces is not None and spaces.names and 0 <= spaces.last < bar.count()
-        key = (bar.width(), len(spaces.names), view.route, bar.font(), view.cabinet_top()) if shown else None
+        focus = getattr(spaces, 'focus_root', None)
+        route = view.route
+        if focus and route != focus and not route.startswith(focus + '/'):
+            route = focus
+        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus) if shown else None
         if key == self._key:
             return
         self._key = key
         self.cancel_press()
         stops = ()
         if key is not None:
-            self.face = _station_layout(*key[:4], spaces.heading_info)
+            self.face = _station_layout(*key[:4], spaces.heading_info, focus)
             stops = self.face[2]
         else:
             self.face = None
@@ -795,9 +808,12 @@ class _StationControls:
             button = self.buttons[i]
             if stop.path != button.path:
                 button.path = stop.path
-                name = 'Scroll to ' + (spaces.heading_info[stop.path][0] if stop.path else 'top of rail')
+                exiting = stop.path == '/'
+                name = ('Exit folder focus' if exiting else 'Scroll to ' +
+                        (spaces.heading_info[stop.path][0] if stop.path else 'top of rail'))
                 button.setAccessibleName(name)
-                button.setAccessibleDescription(stop.path)
+                button.setAccessibleDescription('Restore the full sidebar' if exiting else stop.path)
+                button.setToolTip('Return to all spaces (Esc)' if exiting else '')
             hit_top = self.label_top - 2 if stop.label else int(self.track_y) - 4
             button.setGeometry(round(stop.x) - 2, view.cabinet_top() + hit_top,
                                stop.width + 4, int(self.track_y) + 5 - hit_top)
@@ -1048,7 +1064,7 @@ def _draw_return(painter, bar, spaces, view, accent, animated):
         return
     boundary = view.boundary()
     x, phase, height = 0., 0., 0
-    if animated:
+    if animated and not getattr(spaces, 'focus_root', None):
         indices = spaces.visible_indices
         first = bisect_left(indices, spaces.pin_total)
         stop = len(indices)
@@ -1168,7 +1184,7 @@ def _paint_tabs(bar, event):
         top = view.cabinet_top()
         if not body.isEmpty():
             last = _body_band(view, spaces.last)
-            end = (last.bottom() + 1 if spaces.pin_total else
+            end = (last.bottom() + 1 if getattr(spaces, 'shelf_has_pins', spaces.pin_total) else
                    last.top() + _shelf_padding(bar, spaces.last)[0])
             if end > boundary:
                 # Only the header changes identity; keep the original folder
@@ -1180,6 +1196,14 @@ def _paint_tabs(bar, event):
                 painter.drawRoundedRect(QRectF(7.5, boundary - 8, max(0, bar.width() - 15),
                                                max(0, end - boundary - .5)), 7, 7)
                 painter.restore()
+            focus = getattr(spaces, 'focus_root', None)
+            if focus and not spaces.counts[focus] and len(spaces.heading_slots) == 1:
+                hint = QRect(22, end + 4, max(0, bar.width() - 44), 22)
+                if body.intersects(hint):
+                    painter.setPen(_tint(foreground, .78))
+                    painter.drawText(hint, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                                     painter.fontMetrics().elidedText('No pins in this folder',
+                                                                      Qt.TextElideMode.ElideRight, hint.width()))
         header = QRect(0, top, bar.width(), boundary - top)
         if fixed.intersects(header):
             painter.save()
@@ -1188,7 +1212,8 @@ def _paint_tabs(bar, event):
             painter.restore()
     if not body.isEmpty():
         painter.setClipRegion(body)
-        _paint_regular(painter, bar, spaces, view, body, pointer, animated)
+        if not getattr(spaces, 'focus_root', None):
+            _paint_regular(painter, bar, spaces, view, body, pointer, animated)
         if spaces.names:
             small_font = QFont(bar.font())
             small_font.setPixelSize(11)
@@ -1510,7 +1535,8 @@ class _RailDropGuide(QWidget):
                 # The true empty bar keeps its configured empty-bar actions.
                 # A shelf heading, padding or unused grid cell is not a tab.
                 view = _viewport(bar)
-                self._blocked_press = _band_at(bar, pos) >= 0 or bool(view and pos.y() < view.boundary())
+                self._blocked_press = (bool(getattr(spaces, 'focus_root', None)) or _band_at(bar, pos) >= 0
+                                       or bool(view and pos.y() < view.boundary()))
                 if (self._blocked_press and event.button() == Qt.MouseButton.LeftButton
                         and kind == QEvent.Type.MouseButtonPress):
                     self._pressed_folder = _folder_at(bar, pos)
@@ -1567,11 +1593,13 @@ class _RailDropGuide(QWidget):
             name = self._pressed_folder
             self._clear()
             if (name is not None and event.button() == Qt.MouseButton.LeftButton
+                    and name != getattr(bar._zen_spaces, 'focus_root', None)
                     and _folder_at(bar, event.position().toPoint()) == name):
                 bar._zen_spaces.toggle(name)
             return True
         elif kind == QEvent.Type.ContextMenu and bar.vertical:
-            if _rail_index(bar, event.pos()) < 0 and _band_at(bar, event.pos()) >= 0:
+            if (_rail_index(bar, event.pos()) < 0 and
+                    (getattr(getattr(bar, '_zen_spaces', None), 'focus_root', None) or _band_at(bar, event.pos()) >= 0)):
                 return True
         elif kind == QEvent.Type.MouseButtonRelease and self._tab is not None:
             if event.button() == Qt.MouseButton.LeftButton:
