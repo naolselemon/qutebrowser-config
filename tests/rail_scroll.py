@@ -17,7 +17,7 @@ MOTION = ['gsettings', 'set', 'org.gnome.desktop.interface', 'enable-animations'
 def exercise():
     from PyQt6.QtTest import QTest
     from qutebrowser.commands.runners import CommandRunner
-    from qutebrowser.qt.core import QPoint, QPointF, Qt, QTimer
+    from qutebrowser.qt.core import QPoint, QPointF, Qt, QTimer, QUrl
     from qutebrowser.qt.gui import QColor, QCursor, QIcon, QImage, QPixmap, QWheelEvent
     from qutebrowser.qt.widgets import QApplication, QScrollBar, QToolButton
     from qutebrowser.utils import objreg
@@ -40,6 +40,10 @@ def exercise():
         def scroll_handle():
             return next((h for h in bar.findChildren(QScrollBar)
                          if h.isVisible() and h.accessibleName() == 'Scroll sidebar tabs'), None)
+
+        def compass():
+            return next((b for b in bar.findChildren(QToolButton)
+                         if b.isVisible() and b.accessibleName() == 'Return to current tab'), None)
 
         assert scroll_handle() is None, 'A single tab got a scrollbar'
 
@@ -114,7 +118,7 @@ def exercise():
         assert mark(last) is None, 'Body fixture does not overflow'
         pin, tile, row = marks(loose, filed, first)
         title, heading = label('SPACES'), label('Filed')
-        # Include the one-pixel underline, but not the scrolling folder area.
+        # The fixed cabinet must not move when scrolling through folder headings.
         fixed_height = title.y() + 16
         fixed = frame().copy(0, 0, bar.width(), fixed_height)
         changes = []
@@ -212,8 +216,40 @@ def exercise():
             until(reversed_frame, 'Rail did not reverse')
         assert not changes and mark(loose) == pin
 
+        # Park a regular tab at known distances from the fold using actual
+        # trackpad input. Compare ink, not internal animation state.
+        view = bar._zen_rail_viewport
+        resume = view.offset
+        wheel(title, pixels=10000)
+        home = mark(first)
+        seam = view.boundary()
+        assert home is not None
+        def pose(distance):
+            wheel(title, pixels=seam + distance - home.y() + view.offset)
+            return frame().copy(home.x() - 2, seam - 5, 36, 15)
+
+        entering, tucked, gone = (pose(d) for d in (1, -8, -18))
+        accent = QColor(window._zen_theme_palette['accent'])
+
+        def thread_x(image):
+            xs = []
+            for y in range(image.height()):
+                for x in range(image.width()):
+                    pixel = image.pixelColor(x, y)
+                    if pixel != gone.pixelColor(x, y) and max(abs(a - b) for a, b in
+                            zip(pixel.getRgb()[:3], accent.getRgb()[:3])) < 32:
+                        xs.append(x)
+            assert xs, 'Missing accent thread beside the folded corner'
+            return sum(xs) / len(xs)
+
+        assert thread_x(tucked) > thread_x(entering) + 4, 'Connector did not travel sideways'
+        assert pose(-8) == tucked and pose(1) == entering, 'Fold did not retrace the same painted positions'
+        assert mark(loose) == pin and label('SPACES') == title and not changes
+        pose(-8)
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Reduced motion was not delivered')
+        assert frame().copy(home.x() - 2, seam - 5, 36, 15) != tucked, 'Disabling motion left the thread on screen'
+        wheel(title, pixels=view.offset - resume)
         before = mark(first)
         wheel(title, angle=120)
         immediate = mark(first)
@@ -270,6 +306,22 @@ def exercise():
                         {'path': ['Filed', 'Child'], 'tabs': [2]}, {'name': 'Later', 'tabs': []}], pages)
         wheel(title, pixels=10000)
         seam = bar._zen_rail_viewport.boundary()
+
+        def breadcrumb():
+            return next((s for s, p in rail_text(bar) if s.startswith(('›', '…')) and
+                         view.cabinet_top() <= p.y() < view.boundary()), '')
+
+        # Target actual rendered headings and icons. The active tab is the last
+        # ordinary tab throughout; selection must not determine the path.
+        stops = [(label('Filed'), ''), (mark(pages[1]), '› Filed'),
+                 (label('Child'), '› Filed'), (mark(filed), '› Filed › Child'),
+                 (label('Later'), ''), (mark(first), '')]
+        changes.clear()
+        for point, expected in stops + stops[::-1]:
+            wheel(title, pixels=view.offset + seam - point.y())
+            assert breadcrumb() == expected, (expected, breadcrumb(), point)
+        assert not changes and tabs.currentWidget() is last and mark(loose) == pin
+        wheel(title, pixels=10000)
         wheel(title, pixels=seam + 4 - mark(first).y())
         reference = mark(pages[4])
         assert reference is not None and not label('Filed')
@@ -298,6 +350,36 @@ def exercise():
         click(folded)
         assert label('Filed') == folded and mark(filed) is not None
         assert tabs.currentWidget() is last and mark(loose) == pin
+
+        # A nested active pin belongs to the closest visible folder heading.
+        # Returning must not open either folder, even if its parent is closed.
+        tabs.setCurrentWidget(filed)
+        QTest.qWait(25)
+        for folder in ('Child', 'Filed'):
+            run('space-toggle ' + ('Filed/Child' if folder == 'Child' else folder))
+            QTest.qWait(25)
+            wheel(title, pixels=-10000)
+            cue = until(compass, 'No compass for active pin in a collapsed folder')
+            assert cue.text().startswith('↑') and folder in cue.accessibleDescription()
+            changes.clear()
+            click(cue.geometry().center())
+            assert not breadcrumb() or (folder == 'Child' and breadcrumb() == '› Filed')
+            assert label(folder) and not compass() and not mark(filed) and not changes
+        tabs.setCurrentWidget(last)
+        QTest.qWait(25)
+
+        # Literal separators in folder names are not extra levels. At the
+        # normal width the full trail fits; a compact rail preserves its leaf.
+        spaces.restore([{'path': ['Work', 'A/B%'], 'tabs': [1, 2]}], pages)
+        for width in (186, 116):
+            run(f'set tabs.width {width}')
+            until(lambda: bar.width() == width, 'Sidebar did not resize')
+            wheel(title, pixels=10000)
+            wheel(title, pixels=view.boundary() - mark(filed).y())
+            trail = breadcrumb()
+            assert trail.endswith('A/B%') and (width != 186 or trail == '› Work › A/B%'), (width, trail)
+        run('set tabs.width 218')
+        until(lambda: bar.width() == 218, 'Sidebar width was not restored')
 
         # Loose-only shelf: no ghost SPACES strip. The body still scrolls
         # independently even when the wheel gesture starts over its fixed pins.
@@ -341,6 +423,10 @@ def exercise():
         assert tabs.currentWidget() is end_pin, 'Last-page pin was not clickable'
         click(prev_page.mapTo(bar, prev_page.rect().center()))
         assert next_page.isEnabled() and tabs.currentWidget() is end_pin
+        cue = until(compass, 'No return button for a pin on another shelf page')
+        assert cue.text().startswith('→')
+        click(cue.geometry().center())
+        assert mark(end_pin) and tabs.currentWidget() is end_pin and not compass()
         run(f'bind <F6> tab-focus {tabs.indexOf(loose) + 1}')
         steady_key(Qt.Key.Key_F6, loose)
         assert not prev_page.isEnabled() and mark(last), 'Selecting a hidden pin did not restore its page'
@@ -353,7 +439,24 @@ def exercise():
             bar.setTabIcon(tabs.indexOf(tab), icons[tab])
         until(lambda: not pager('Next loose pin page') and bar.width() == 218, 'Pager remained on ordinary tabs')
         top, end = tabs.widget(0), tabs.widget(tabs.count() - 1)
+        spaces.restore([{'path': ['Empty', 'Inside'], 'tabs': []}], pages)
+        wheel(title, pixels=10000)
+        wheel(title, pixels=view.boundary() - label('Inside').y())
+        assert breadcrumb() == '› Empty'
+        wheel(title, pixels=-1000)
+        assert not breadcrumb(), 'An empty shelf left a breadcrumb over ordinary tabs'
+        spaces.restore([], pages)
         tabs.setCurrentWidget(top)
+        # Real document at a nonzero reading position. Clicks on either edge
+        # must affect neither the selected tab nor the document scroll offset.
+        article = report.parent / 'compass.html'
+        article.write_text('<title>Reading list</title><body style="height:6000px">Article</body>')
+        top.load_url(QUrl.fromLocalFile(str(article)))
+        until(lambda: bar.page_title(0) == 'Reading list', 'Local reading fixture did not load')
+        top.scroller.to_perc(y=65)
+        until(lambda: top.scroller.pos_px().y() > 500, 'Fixture did not scroll')
+        reading_position = top.scroller.pos_px()
+        bar.setTabIcon(tabs.indexOf(top), icons[top])
         for _ in range(80):
             wheel(bar.rect().center(), angle=120)
         assert mark(top) and not mark(end)
@@ -361,11 +464,35 @@ def exercise():
         for _ in range(80):
             wheel(bar.rect().center(), angle=-120)
         assert not mark(top) and mark(end) and not changes
+        cue = until(compass, 'Missing upper return button')
+        assert cue.text().startswith('↑ 01') and 'Reading list' in cue.text()
+        assert cue.y() < bar.height() // 2 and not cue.geometry().intersects(scroll_handle().geometry())
+        tabs.set_page_title(0, 'Books & notes')
+        assert 'Books & notes' in cue.accessibleDescription()
+        wheel(cue.geometry().center(), pixels=17, receiver=cue)
+        assert grip.maximum() - grip.value() == 17, 'Wheel over the compass did not scroll the rail'
+        click(cue.geometry().center())
+        assert mark(top) and not compass() and not changes and top.scroller.pos_px() == reading_position
+        wheel(bar.rect().center(), pixels=-6)
+        assert mark(top) and not compass(), 'A partly visible row got a return button'
+        wheel(bar.rect().center(), pixels=-10000)
         click(mark(end))
         assert tabs.currentWidget() is end
+        QTest.qWait(25)
+        subprocess.run(MOTION + ['true'], check=True)
+        until(lambda: window._zen_desktop_animations().enabled, 'Motion was not restored')
+        wheel(bar.rect().center(), pixels=10000)
+        cue = until(compass, 'Missing lower return button')
+        assert cue.text().startswith('↓') and cue.y() > bar.height() // 2
+        changes.clear()
+        click(cue.geometry().center())
+        until(lambda: 0 < grip.value() < grip.maximum(), 'Return did not glide')
+        until(lambda: mark(end) and not compass(), 'Return did not reveal the last tab')
+        assert not changes and tabs.currentWidget() is end
         window.resize(1000, 2200)
         until(lambda: scroll_handle() is None and mark(top) and mark(end), 'Scrollbar remained when all rows fit')
-        report.write_text('Quiet handle reveal, fade, drag, compact release and overflow; wheel reversals, trackpad, fixed paint, folder anchoring, reduced motion and pin paging passed.\nPASS\n')
+        assert not compass(), 'Return button remained when all rows fit'
+        report.write_text('Breadcrumb (both directions, nested, folded, empty, narrow and ordinary rows); compass, folded return, quiet handle, anchoring and reduced motion passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:

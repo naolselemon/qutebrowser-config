@@ -9,6 +9,7 @@ WebEngine graphics effect is installed. ui_motion binds the bar's fade effect.
 from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from html import escape
+from math import pi, sin
 from pathlib import Path
 
 from qutebrowser.api import config as qconfig
@@ -634,7 +635,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
     painter.restore()
 
 
-def _draw_cabinet(p, area, count, palette, accent, foreground, small_font):
+def _draw_cabinet(p, area, count, breadcrumb, palette, accent, foreground, small_font):
     if area.isEmpty():
         return
     p.save()
@@ -655,23 +656,41 @@ def _draw_cabinet(p, area, count, palette, accent, foreground, small_font):
     path.quadTo(l, b, l, b - 7)
     path.closeSubpath()
     p.drawPath(path)
-    text = str(count)
-    p.setFont(small_font)
-    bw = max(21, p.fontMetrics().horizontalAdvance(text) + 10)
-    badge = QRectF(area.right() - bw - 9, area.top() + 10, bw, 16)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(_tint(accent, .16))
-    p.drawRoundedRect(badge, 4, 4)
-    p.setPen(foreground)
-    p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), text)
+    right = r - 9
+    if not breadcrumb:
+        # The count describes the whole cabinet. While browsing a folder, its
+        # path gets this space instead; the outline and fold never change size.
+        text = str(count)
+        p.setFont(small_font)
+        bw = max(21, p.fontMetrics().horizontalAdvance(text) + 10)
+        badge = QRectF(right - bw, t + 10, bw, 16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_tint(accent, .16))
+        p.drawRoundedRect(badge, 4, 4)
+        p.setPen(foreground)
+        p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), text)
+        right = badge.left() - 6
     font = QFont(small_font)
     font.setBold(True)
     font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.25)
     p.setFont(font)
-    heading = QRectF(area.left() + 12, area.top() + 6, max(0, badge.left() - area.left() - 18), 18)
-    p.drawText(heading, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), 'SPACES')
-    p.fillRect(QRectF(area.left() + 11, area.top() + 30,
-                      max(0, area.width() - 22), 1), _tint(accent, .23))
+    p.setPen(foreground)
+    heading = QRectF(l + 12, t + 6, max(0, right - l - 12), 18)
+    align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    label_width = p.fontMetrics().horizontalAdvance('SPACES') if breadcrumb else 0
+    if breadcrumb and heading.width() - label_width < 45:
+        # On a slim rail the folder icon leaves more room for the leaf name.
+        _draw_folder_icon(p, heading.left() - 3, heading.center().y() - 6, accent, foreground, True)
+        label_width = 18
+    else:
+        p.drawText(heading, align, 'SPACES')
+    if breadcrumb:
+        room = heading.adjusted(label_width + 4, 0, 0, 0)
+        if room.width() > 10:
+            p.setFont(small_font)
+            p.setPen(accent)
+            p.drawText(room, align, p.fontMetrics().elidedText(
+                breadcrumb, Qt.TextElideMode.ElideLeft, int(room.width())))
     p.restore()
 
 
@@ -718,7 +737,136 @@ def _first_body_item(bar):
         return heading[0], heading[2].top() - top
 
 
-def _paint_regular(painter, bar, spaces, view, region, pointer):
+def _smooth(t):
+    t = max(0., min(1., t))
+    return t * t * (3 - 2 * t)
+
+
+def _return_phase(rect, boundary):
+    # Progress belongs to the card straddling the divider, not to a timer.
+    return (boundary - rect.top()) / rect.height()
+
+
+def _draw_return_card(painter, bar, opt, phase):
+    t = _smooth(phase)
+    rect = opt.rect
+    center = QRectF(rect).center()
+    layout = bar._our_style._tab_layout(opt)
+    well = _rail_well(layout) if layout is not None else QRect()
+    x = QRectF(well).center().x() if well.isValid() else center.x()
+    sy = 1 - .94 * t
+    # Foreshorten the native face, number, title and icon together. Its
+    # transformed bounds stay inside the original hit, drag and damage band.
+    painter.save()
+    painter.translate(x, center.y() + (1 - sy) * min(9., rect.height() * .26))
+    painter.scale(1 - .06 * t, sy)
+    painter.translate(-x, -center.y())
+    painter.setOpacity(1 - .98 * _smooth((phase - .14) / .62))
+    bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
+    painter.restore()
+
+
+@lru_cache(maxsize=1)
+def _thread_track():
+    path = QPainterPath(QPointF(0, 8))
+    path.cubicTo(0, 3, 1.2, 2.9, 5.2, 1.9)
+    path.cubicTo(13, .1, 22, -6, 34, -6)
+    return path
+
+
+@lru_cache(maxsize=48)
+def _return_paths(width, x, lift):
+    """Local to the divider. Cache common sizes and poses, never tab content."""
+    l, r = 7.5, width - 7.5
+    rim = QPainterPath(QPointF(l, -12))
+    rim.lineTo(l, -8.8)
+    rim.quadTo(l, -7, l + 1.7, -6.3)
+    rim.lineTo(x - 1.5, 1.5 - lift)
+    rim.quadTo(x, 2.4 - lift, x + 2.3, 1.85 - lift)
+    rim.lineTo(x + 15, -2.15 - .2 * lift)
+    rim.quadTo(x + 18, -3, x + 23, -3)
+    shoulder = min(x + 33, r - 19)
+    rim.lineTo(shoulder, -3)
+    rim.cubicTo(shoulder + 4, -3, shoulder + 6, 0, shoulder + 10, 0)
+    rim.lineTo(r - 7, 0)
+    rim.lineTo(r, -7)
+    opening = QPainterPath(rim)
+    opening.lineTo(r, 24)
+    opening.lineTo(l, 24)
+    opening.closeSubpath()
+    wing = QPainterPath(QPointF(l + .5, -11.9))
+    wing.lineTo(x + 5, -5.7 - .5 * lift)
+    wing.lineTo(x + 23, -3.4)
+    wing.lineTo(x + 2, 1.5 - lift)
+    wing.quadTo(x, 1.9 - lift, x - 1.3, 1 - lift)
+    wing.lineTo(l + .5, -6.8)
+    wing.closeSubpath()
+    crease = QPainterPath(QPointF(l + .5, -11.9))
+    crease.lineTo(x + 5, -5.7 - .5 * lift)
+    crease.lineTo(x + 23, -3.4)
+    return rim, opening, wing, crease
+
+
+def _draw_return(painter, bar, spaces, view, accent, foreground, animated):
+    boundary = view.boundary()
+    indices = spaces.visible_indices
+    first = bisect_left(indices, spaces.pin_total)
+    x, phase, height = 25., 0., 0
+    # A close can repaint the cabinet before its queued folder index refresh.
+    stop = len(indices)
+    if stop and indices[-1] >= bar.count():
+        stop = bisect_left(indices, bar.count(), first)
+    if first < stop:
+        n = bisect_left(indices, boundary + view.body_shift(), first, stop, key=lambda i: view.band(i).bottom())
+        index = indices[min(n, stop - 1)]
+        node = _rail_node_at(bar, index)
+        if node is not None:
+            x = node.x()
+            rect = _rail_row(bar, index)
+            if animated and rect.top() < boundary <= rect.bottom():
+                phase, height = _return_phase(rect, boundary), rect.height()
+    scale = min(1., bar.width() / max(84., x + 59.))
+    u = max(0., min(1., (phase - .24) / .76))
+    lift = round(1.55 * sin(pi * u) ** 1.4 * 8) / 8
+    rim, opening, wing, crease = _return_paths(bar.width() / scale, x, lift)
+    paper = MainWindow._zen_theme_palette
+    painter.save()
+    painter.translate(0, boundary)
+    painter.scale(scale, 1)
+    painter.save()
+    painter.setClipPath(opening, Qt.ClipOperation.IntersectClip)
+    painter.fillRect(QRectF(0, -13, bar.width() / scale, 13), QColor(paper['background']))
+    if 0 < phase < 1:
+        painter.translate(x, 0)
+        turn = _smooth(u * 4)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if turn < 1:
+            ink = _smooth(phase / .32) * (1 - turn)
+            center = QPointF(0, (.5 - phase) * height + min(9., height * .26) * .94 * _smooth(phase))
+            painter.setPen(QPen(_tint(accent, ink), 1.35))
+            painter.drawEllipse(center, 8 - 4 * _smooth(phase / .38), 7 - 6 * _smooth(phase / .38))
+        if u:
+            # Draw a short length of thread; the opaque crease occludes its tip.
+            track = _thread_track()
+            tail = u - (.09 + .18 * turn)
+            start = track.pointAtPercent(tail) if tail >= 0 else QPointF(0, 8 - 24 * tail)
+            thread = QPainterPath(start)
+            thread.quadTo(track.pointAtPercent(max(0., (tail + u) / 2)), track.pointAtPercent(u))
+            painter.setPen(QPen(_tint(accent, min(1., turn * 1.4)), 1.65,
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawPath(thread)
+    painter.restore()
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.setPen(QPen(_tint(foreground, .40), .75))
+    painter.drawPath(rim)
+    painter.fillPath(wing, QColor(paper['lighter_background']))
+    painter.fillPath(wing, _tint(accent, .22))
+    painter.setPen(QPen(_tint(foreground, .57), .75))
+    painter.drawPath(crease)
+    painter.restore()
+
+
+def _paint_regular(painter, bar, spaces, view, region, pointer, animated):
     indices = spaces.visible_indices
     damage = region.boundingRect()
     shift = view.body_shift()
@@ -745,7 +893,10 @@ def _paint_regular(painter, bar, spaces, view, region, pointer):
         opt.palette.setColor(QPalette.ColorRole.Window, runtime_config.cache[key + '.bg'])
         opt.palette.setColor(QPalette.ColorRole.WindowText, runtime_config.cache[key + '.fg'])
         opt.palette.setColor(QPalette.ColorRole.Base, bar.tab_indicator_color(i))
-        bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
+        if animated and rect.top() < view.boundary() <= rect.bottom():
+            _draw_return_card(painter, bar, opt, _return_phase(rect, view.boundary()))
+        else:
+            bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
 
 
 def _paint_tabs(bar, event):
@@ -763,39 +914,38 @@ def _paint_tabs(bar, event):
     painter = QPainter(bar)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     pointer = bar.mapFromGlobal(QCursor.pos()) if bar.underMouse() else None
-    if spaces.names and 0 <= spaces.last < bar.count():
+    cabinet_visible = bool(spaces.names and 0 <= spaces.last < bar.count())
+    animated = cabinet_visible and view.offset and view._preference and view._preference.enabled
+    if cabinet_visible:
         small_font = QFont(painter.font())
         small_font.setPixelSize(11)
         last = _body_band(view, spaces.last)
         end = (last.bottom() + 1 if spaces.pin_total else
                last.top() + _shelf_padding(bar, spaces.last)[0])
         top = view.cabinet_top()
-        # Clip the cabinet's moving lower edge, not the title or underline.
+        # The cabinet body scrolls; its title and folded edge stay in place.
         painter.save()
         painter.setClipRect(QRect(0, top, bar.width(), max(boundary, end) - top))
         cabinet = QRectF(0, top, bar.width(), max(_SPACES_HEADER + 14, end - top))
         _draw_cabinet(painter, cabinet.adjusted(7.5, 5.5, -7.5, -8.5),
-                      len(spaces.names), palette, accent, foreground, small_font)
+                      len(spaces.names), view.breadcrumb, palette, accent, foreground, small_font)
         painter.restore()
     if not body.isEmpty():
         painter.setClipRegion(body)
-        _paint_regular(painter, bar, spaces, view, body, pointer)
+        _paint_regular(painter, bar, spaces, view, body, pointer, animated)
         if spaces.names:
             small_font = QFont(bar.font())
             small_font.setPixelSize(11)
             _paint_folders(painter, bar, body, spaces, accent, foreground, small_font)
         _paint_tiles(painter, bar, spaces, view, body, pointer, accent, foreground,
                      spaces.loose_rows, len(spaces.paint_rows), view.body_shift())
-        if spaces.names and view.offset and body.boundingRect().top() < boundary + 5:
-            seam = QLinearGradient(0, boundary, 0, boundary + 5)
-            paper = QColor(palette['lighter_background'])
-            seam.setColorAt(0, _tint(paper, .75 * min(1, view.offset / 8)))
-            seam.setColorAt(1, _tint(paper, 0))
-            painter.fillRect(QRect(0, boundary, bar.width(), 5), seam)
     if not fixed.isEmpty():
         painter.setClipRegion(fixed)
         _paint_tiles(painter, bar, spaces, view, fixed, pointer, accent, foreground,
                      *view.loose_range(), view.loose_shift())
+    if cabinet_visible and region.intersects(QRect(0, view.fold_top(), bar.width(), boundary + 24 - view.fold_top())):
+        painter.setClipRegion(region)
+        _draw_return(painter, bar, spaces, view, accent, foreground, animated)
     painter.end()
 
 
@@ -866,8 +1016,11 @@ def _set_rail_icon(tabs, index, icon):
 
 def _set_rail_data(bar, index, key, value):
     _set_rail_data._rounded_original(bar, index, key, value)
-    if _viewport(bar) and key in ('page-title', 'indicator-color'):
+    view = _viewport(bar)
+    if view and key in ('page-title', 'indicator-color'):
         bar.update(_rail_row(bar, index))
+        if key == 'page-title' and index == bar.currentIndex() and view._direction:
+            view._sync_compass(force=True)
 
 
 def _install_tab_style(bar):

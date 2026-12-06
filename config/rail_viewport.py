@@ -1,7 +1,9 @@
 """Scroll the painted rail, not QTabBar's selection or its native layout."""
 
 from bisect import bisect_left, bisect_right
+from html import escape
 from math import exp
+from urllib.parse import unquote
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt.core import (
@@ -70,6 +72,55 @@ class _PinPager(QWidget):
         self.label.setGeometry(x + button, 0, label, _PAGER_HEIGHT)
         nxt.setGeometry(x + button + label, 0, button, _PAGER_HEIGHT)
         self.show()
+
+
+class _TabCompass(QToolButton):
+    """An edge button, not a row: wheel events still belong to the rail."""
+
+    def __init__(self, view):
+        super().__init__(view.bar)
+        self._theme = None
+        self.setAccessibleName('Return to current tab')
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clicked.connect(view._return_to_current)
+        self.installEventFilter(view)
+
+    def place(self, glyph, boundary, folder):
+        bar = self.parentWidget()
+        theme = MainWindow._zen_theme_palette
+        if self._theme is not theme:
+            self._theme = theme
+            self.setStyleSheet(f'''
+                QToolButton {{ background: {theme['background']}; color: {theme['accent']};
+                              border: 1px solid {theme['accent']}; border-radius: 9px;
+                              padding: 0; font-size: 11px; font-weight: 600; }}
+                QToolButton:hover, QToolButton:pressed {{ background: {theme['selection']};
+                                                       color: {theme['foreground']}; }}''')
+        index = bar.currentIndex()
+        title = bar.page_title(index) or 'Current tab'
+        prefix = f'{glyph} {index + 1:02d}'
+        description = f'Return to {title} (tab {index + 1})'
+        if folder:
+            description += f' at the closed folder {folder}'
+        self.setAccessibleDescription(description)
+        self.setToolTip(f'<qt>{escape(description)}</qt>')
+        fm = self.fontMetrics()
+        # Leave the slider gutter and the left-hand connector independently clickable.
+        available = min(155, bar.width() - 18, max(44, bar.width() * 2 // 3))
+        room = available - 14 - fm.horizontalAdvance(prefix + ' · ')
+        suffix = fm.elidedText(title, Qt.TextElideMode.ElideRight, room) if room > 15 else ''
+        caption = prefix + ' · ' + suffix if suffix else prefix
+        self.setText(caption.replace('&', '&&'))
+        width = min(available, fm.horizontalAdvance(caption) + 14)
+        height = min(max(21, fm.height() + 6), bar.height() - boundary)
+        pad = min(3, bar.height() - boundary - height)
+        left = bar._tab_widget().tabPosition() == QTabWidget.TabPosition.West
+        x = bar.width() - 14 - width if left else 14
+        y = bar.height() - height - pad if glyph == '↓' else boundary + pad
+        self.setGeometry(x, y, width, height)
+        self.show()
+        self.raise_()
 
 
 class _RailHandle(QScrollBar):
@@ -186,9 +237,13 @@ class _RailViewport(QObject):
         self._preference = preference
         self.offset = self._limit = self._removed = 0
         self._cabinet = self._boundary = 0
+        self.breadcrumb = ''
+        self._crumb_start = self._crumb_stop = 0
         self._start = self._capacity = self._rows = 0
         self._pager = None
         self._handle = None
+        self._compass = self._direction = None
+        self._active_band = self._active_page = self._active_folder = None
         self._folder_anchor = None
         self._follow_current = True  # Explicit scrolling/paging wins until selection changes.
         self._target = self._position = 0.0
@@ -221,6 +276,9 @@ class _RailViewport(QObject):
     def boundary(self):
         return self._boundary
 
+    def fold_top(self):
+        return max(0, self._boundary - 13)
+
     def body_shift(self):
         return self._removed + self.offset
 
@@ -247,6 +305,50 @@ class _RailViewport(QObject):
         if index is None:
             return band.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after)
         return band.top() + (_SPACES_HEADER if index == spaces.header_anchors[0] else 0)
+
+    def _breadcrumb_interval(self, spaces, y):
+        """Header at the seam → its parent. Tiles below the header → their own folder."""
+        def strip_top(index):
+            return self.heading_strip_top(index, self.band(index))
+
+        anchors = spaces.header_anchors
+        # Trailing empty headings and the shelf tail can share the last pin's
+        # native band. With no pins, all headings borrow the first regular band.
+        tail = (self.heading_strip_top(None, self.band(spaces.last)) if spaces.pin_total else
+                strip_top(anchors[0]) + _FOLDER_HEADER * len(spaces.before[anchors[0]]))
+        if y >= tail:
+            end = tail + len(spaces.after) * _FOLDER_HEADER
+            if y >= end:
+                return end, float('inf'), ''
+            start, entries = tail, spaces.after
+        else:
+            n = bisect_right(anchors, y, key=strip_top)
+            stop = strip_top(anchors[n]) if n < len(anchors) else tail
+            if not n:
+                return 0, stop, ''
+            index = anchors[n - 1]
+            start, entries = strip_top(index), spaces.before[index]
+            end = start + len(entries) * _FOLDER_HEADER
+            if y >= end:
+                path, count = entries[-1]
+                return end, stop, path if count and not spaces.names[path] else ''
+        slot = (y - start) // _FOLDER_HEADER
+        start += slot * _FOLDER_HEADER
+        return start, start + _FOLDER_HEADER, entries[slot][0].rpartition('/')[0]
+
+    def _sync_breadcrumb(self, spaces):
+        y = self._boundary + self.body_shift()
+        if not spaces.names or spaces.last < 0:
+            text = ''
+        elif self._crumb_start <= y < self._crumb_stop:
+            return False  # Same folder run: no Qt geometry calls or text layout.
+        else:
+            self._crumb_start, self._crumb_stop, path = self._breadcrumb_interval(spaces, y)
+            text = '› ' + unquote(path.replace('/', ' › ')) if path else ''
+        if text == self.breadcrumb:
+            return False
+        self.breadcrumb = text
+        return True
 
     def _restore_folder_place(self, anchor):
         item, gap = anchor
@@ -281,11 +383,15 @@ class _RailViewport(QObject):
         anchor, self._folder_anchor = self._folder_anchor, None
         spaces = getattr(bar, '_zen_spaces', None)
         visible = getattr(spaces, 'visible_indices', ())
+        self._crumb_start = self._crumb_stop = 0
         if not bar.vertical or not visible:
             if self._pager is not None:
                 self._pager.hide()
             self._start = self._capacity = self._rows = 0
             self._cabinet = self._boundary = self._removed = self._limit = 0
+            self.breadcrumb = ''
+            self._active_band = self._active_page = self._active_folder = None
+            self._sync_compass()
             self._jump(0)
             if self._handle is not None:
                 self._handle.hide()
@@ -320,13 +426,14 @@ class _RailViewport(QObject):
         self._boundary = fixed - self._removed
         self._limit = max(0, end - self._removed - height)
         self._start = min(self._start, rows - 1) // capacity * capacity if capacity else 0
+        self._locate_current()
         if anchor is not None:
             self._follow_current = False
             self._restore_folder_place(anchor)
         if self._target > self._limit or self.offset > self._limit:
             self._jump(min(self._target, self._limit))
         if self._follow_current:
-            self._reveal(bar.currentIndex())
+            self._reveal()
         self._place_pager()
         body = height - self._boundary
         if self._limit and body > 8:
@@ -335,6 +442,8 @@ class _RailViewport(QObject):
             self._handle.place(self._boundary, body, self._limit)
         elif self._handle is not None:
             self._handle.hide()
+        self._sync_breadcrumb(spaces)
+        self._sync_compass(force=True)
         bar.update()
 
     def _place_pager(self):
@@ -356,17 +465,23 @@ class _RailViewport(QObject):
             self._follow_current = False
             self._start = start
             self._place_pager()
+            self._sync_compass()
             self.bar.update(0, 0, self.bar.width(), self._boundary)
 
     def _selected(self, _index):
         self._follow_current = True
+        self._active_band = self._active_page = self._active_folder = None
+        self._sync_compass()
         self._jump(self.offset)
         # Native insertion and split selection can change visibility *after*
         # currentChanged; use the settled layout rather than the old row index.
         self._layout.start(0)
 
-    def _reveal(self, index):
+    def _locate_current(self):
+        """Cache only the active target, in unscrolled coordinates, once per layout."""
+        self._active_band = self._active_page = self._active_folder = None
         bar = self.bar
+        index = bar.currentIndex()
         spaces = bar._zen_spaces
         if not 0 <= index < bar.count() or not bar.isTabVisible(index):
             return
@@ -374,26 +489,58 @@ class _RailViewport(QObject):
             if self._capacity and self._capacity < self._rows and index in spaces.grid:
                 row = bisect_left(spaces.paint_rows, spaces.grid[index][0], hi=self._rows,
                                   key=lambda entry: entry[0][0])
-                self._start = row // self._capacity * self._capacity
-            return
-        if index in spaces.folded_rows:
-            # All rows of a folded subtree belong to the last heading at its
-            # anchor. Reveal the heading, never unhide the live tabs themselves.
-            anchors = spaces.header_anchors
-            anchor = anchors[bisect_right(anchors, index) - 1]
-            top = (self.band(anchor).top() - self.body_shift()
-                   + (_SPACES_HEADER if anchor == anchors[0] else 0)
-                   + (len(spaces.before[anchor]) - 1) * _FOLDER_HEADER)
-            end = top + _FOLDER_HEADER
+                self._active_page = row // self._capacity * self._capacity
+        elif index in spaces.folded_rows:
+            self._active_folder = spaces.visible_owner[spaces.members[spaces.tabs.widget(index)]]
+            anchor, slot = spaces.heading_slots[self._active_folder]
+            top = self.heading_strip_top(anchor, self.band(anchor)) + slot * _FOLDER_HEADER - self._removed
+            self._active_band = top, top + _FOLDER_HEADER
         else:
             rect = bar._zen_rail_rect(index)
-            if rect.isEmpty():
+            if not rect.isEmpty():
+                self._active_band = rect.top() + self.offset, rect.bottom() + 1 + self.offset
+
+    def _sync_compass(self, force=False):
+        glyph = None
+        if self.bar.width() >= 48 and self.bar.height() - self._boundary >= 21:
+            if self._active_band is not None:
+                top, end = self._active_band
+                if end <= self.offset + self._boundary:
+                    glyph = '↑'
+                elif top >= self.offset + self.bar.height():
+                    glyph = '↓'
+            elif self._active_page is not None and self._active_page != self._start:
+                glyph = '←' if self._active_page < self._start else '→'
+        if self._direction == glyph and not force:
+            return
+        self._direction = glyph
+        if glyph is not None:
+            if self._compass is None:
+                self._compass = _TabCompass(self)
+            self._compass.place(glyph, self._boundary, self._active_folder)
+        elif self._compass is not None:
+            self._compass.hide()
+
+    def _return_to_current(self):
+        self._locate_current()
+        self._reveal(glide=True)
+        self._sync_compass()
+
+    def _reveal(self, glide=False):
+        if self._active_page is not None:
+            self._start = self._active_page
+            if glide:
+                self._place_pager()
+                self.bar.update(0, 0, self.bar.width(), self._boundary)
+        elif self._active_band is not None:
+            top, end = self._active_band
+            if top < self.offset + self._boundary:
+                value = top - self._boundary
+            elif end > self.offset + self.bar.height():
+                value = min(top - self._boundary, end - self.bar.height())
+            else:
                 return
-            top, end = rect.top(), rect.bottom() + 1
-        if top < self._boundary:
-            self._jump(self.offset + top - self._boundary)
-        elif end > bar.height():
-            self._jump(self.offset + min(top - self._boundary, end - bar.height()))
+            (self._glide_to if glide else self._jump)(value)
 
     def _move(self, value):
         self._position = value
@@ -402,7 +549,13 @@ class _RailViewport(QObject):
             self.offset = offset
             if self._handle is not None and offset <= self._handle.maximum():
                 self._handle.setValue(offset)
-            self.bar.update(0, self._boundary, self.bar.width(), max(0, self.bar.height() - self._boundary))
+            self._sync_compass()
+            spaces = self.bar._zen_spaces
+            if self._sync_breadcrumb(spaces):
+                top = self._cabinet  # Invalidate the title only when its displayed path changes.
+            else:
+                top = self.fold_top() if spaces.names else self._boundary
+            self.bar.update(0, top, self.bar.width(), max(0, self.bar.height() - top))
 
     def _jump(self, value):
         self._motion.stop()
@@ -433,6 +586,16 @@ class _RailViewport(QObject):
             if self._handle is not None and self._handle._fade.state() == QVariantAnimation.State.Running:
                 self._handle._fade.stop()
                 self._handle._ink(0.0)
+        if self.offset and self.bar._zen_spaces.names:
+            self.bar.update(0, self.fold_top(), self.bar.width(), self.bar.height() - self.fold_top())
+
+    def _glide_to(self, value):
+        self._target = max(0, min(value, self._limit))
+        if not self._preference or not self._preference.enabled:
+            self._jump(self._target)
+        elif self._target != self._position and not self._motion.isActive():
+            self._clock.start()
+            self._motion.start()
 
     def _wheel(self, event):
         pixels = event.pixelDelta()
@@ -448,12 +611,7 @@ class _RailViewport(QObject):
             base = self._target
             if (base - self._position) * delta < 0:
                 base = self._position
-            self._target = max(0, min(base + delta, self._limit))
-            if not self._preference or not self._preference.enabled:
-                self._jump(self._target)
-            elif self._target != self._position and not self._motion.isActive():
-                self._clock.start()
-                self._motion.start()
+            self._glide_to(base + delta)
         event.accept()  # Even at an edge: never pass the gesture to native tab switching.
         return True
 
@@ -482,6 +640,9 @@ class _RailViewport(QObject):
         if self._handle is not None:
             self._handle.hide()
             self._handle.deleteLater()
+        if self._compass is not None:
+            self._compass.hide()
+            self._compass.deleteLater()
         self.deleteLater()
 
 
