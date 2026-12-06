@@ -4,8 +4,13 @@ from bisect import bisect_left, bisect_right
 from math import exp
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
-from qutebrowser.qt.core import QElapsedTimer, QEvent, QObject, QTimer, Qt
-from qutebrowser.qt.widgets import QApplication, QLabel, QToolButton, QWidget
+from qutebrowser.qt.core import (
+    QElapsedTimer, QEvent, QObject, QRectF, QSignalBlocker, QTimer, Qt, QVariantAnimation,
+)
+from qutebrowser.qt.gui import QColor, QPainter
+from qutebrowser.qt.widgets import (
+    QApplication, QLabel, QScrollBar, QStyle, QStyleOptionSlider, QTabWidget, QToolButton, QWidget,
+)
 
 
 _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER = (
@@ -67,6 +72,113 @@ class _PinPager(QWidget):
         self.show()
 
 
+class _RailHandle(QScrollBar):
+    """Native slider interaction in a narrow overlay; only its thumb is painted."""
+
+    def __init__(self, view):
+        super().__init__(Qt.Orientation.Vertical, view.bar)
+        self.view = view
+        self.setAccessibleName('Scroll sidebar tabs')
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
+        self.setStyleSheet('''
+            QScrollBar:vertical { background: transparent; border: none; margin: 0; }
+            QScrollBar::handle:vertical { background: transparent; min-height: 26px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+        ''')
+        self._opacity = 0.0
+        self._delay = QTimer(self)
+        self._delay.setSingleShot(True)
+        self._delay.setInterval(700)
+        self._delay.timeout.connect(self._dim)
+        self._fade = QVariantAnimation(self)
+        self._fade.setDuration(160)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.valueChanged.connect(self._ink)
+        self.valueChanged.connect(self._seek)
+        self.sliderPressed.connect(self._hold)
+        self.sliderReleased.connect(self.flash)
+        self.installEventFilter(view)  # Wheel over the thumb uses the same viewport physics.
+
+    def place(self, boundary, body, limit):
+        bar = self.view.bar
+        width = 12
+        left = bar._tab_widget().tabPosition() == QTabWidget.TabPosition.West
+        self.setGeometry(bar.width() - width if left else 0, boundary + 3, width, body - 6)
+        with QSignalBlocker(self):
+            self.setPageStep(body)
+            self.setRange(0, limit)
+            self.setValue(self.view.offset)
+        self.show()
+
+    def _seek(self, value):
+        if value != self.view.offset:  # Ignore updates from wheel, selection and folder anchors.
+            self.view._follow_current = False
+            self.view._jump(value)
+
+    def _hold(self):
+        self.view._follow_current = False
+        self.view._jump(self.view.offset)  # Catch a moving thumb exactly where it was pressed.
+        self.flash()
+
+    def _ink(self, opacity):
+        if opacity != self._opacity:
+            self._opacity = opacity
+            self.update()
+
+    def flash(self):
+        self._fade.stop()
+        self._ink(1.0)
+        if self.underMouse() or self.isSliderDown():
+            self._delay.stop()
+        else:
+            self._delay.start()
+
+    def _dim(self):
+        if self.view._preference and self.view._preference.enabled:
+            self._fade.start()
+        else:
+            self._ink(0.0)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.flash()
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if not self.isSliderDown():
+            self._delay.start()
+        self.update()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._delay.stop()
+        self._fade.stop()
+        self._ink(0.0)
+
+    def paintEvent(self, _event):
+        if not self._opacity:
+            return
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        thumb = self.style().subControlRect(QStyle.ComplexControl.CC_ScrollBar, option,
+                                            QStyle.SubControl.SC_ScrollBarSlider, self)
+        active = self.underMouse() or self.isSliderDown()
+        width = 5 if active else 3
+        color = QColor(MainWindow._zen_theme_palette['accent' if active else 'foreground'])
+        color.setAlphaF(self._opacity * (.90 if active else .50))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF((self.width() - width) / 2, thumb.y(), width, thumb.height()),
+                                width / 2, width / 2)
+        painter.end()
+
+
 class _RailViewport(QObject):
     def __init__(self, bar, preference):
         super().__init__(bar)
@@ -76,6 +188,8 @@ class _RailViewport(QObject):
         self._cabinet = self._boundary = 0
         self._start = self._capacity = self._rows = 0
         self._pager = None
+        self._handle = None
+        self._folder_anchor = None
         self._follow_current = True  # Explicit scrolling/paging wins until selection changes.
         self._target = self._position = 0.0
         self._clock = QElapsedTimer()
@@ -122,8 +236,49 @@ class _RailViewport(QObject):
         return (first < stop and spaces.paint_rows[first][0][0] <= index <= spaces.paint_rows[stop - 1][0][-1]
                 and index in spaces.grid)
 
+    def remember_folder_place(self):
+        # Folder edits alone take a snapshot. No bookkeeping on wheel or paint.
+        if self.bar.vertical and self.offset:
+            self._folder_anchor = self.bar._zen_first_body_item()
+
+    def heading_strip_top(self, index, band):
+        """First heading in a native band; None denotes the trailing empty folders."""
+        spaces = self.bar._zen_spaces
+        if index is None:
+            return band.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after)
+        return band.top() + (_SPACES_HEADER if index == spaces.header_anchors[0] else 0)
+
+    def _restore_folder_place(self, anchor):
+        item, gap = anchor
+        bar = self.bar
+        spaces = bar._zen_spaces
+        if not isinstance(item, str):
+            index = spaces.tabs.indexOf(item)
+            if index < spaces.loose_total or not bar.isTabVisible(index):
+                return  # A pin moved into the stationary shelf.
+            if index not in spaces.folded_rows:
+                top = bar._zen_rail_rect(index).top()
+                self._shift_scroll(top - self._boundary - gap)
+                return
+            item = spaces.members[item]
+            gap = max(0, gap)
+        owner = spaces.visible_owner.get(item)
+        if owner is None:  # A deleted subfolder can still land on its parent.
+            owner = spaces.visible_owner.get(item.rpartition('/')[0])
+        if owner is not None:
+            index, slot = spaces.heading_slots[owner]
+            band = self.band(spaces.last if index is None else index)
+            top = self.heading_strip_top(index, band) + slot * _FOLDER_HEADER - self.body_shift()
+            self._shift_scroll(top - self._boundary - (gap if owner == item else max(0, gap)))
+
+    def _shift_scroll(self, delta):
+        # Translate both ends of an in-flight glide, not its speed or timer.
+        self._target = max(0, min(self._target + delta, self._limit))
+        self._move(max(0, min(self._position + delta, self._limit)))
+
     def refresh_layout(self):
         bar = self.bar
+        anchor, self._folder_anchor = self._folder_anchor, None
         spaces = getattr(bar, '_zen_spaces', None)
         visible = getattr(spaces, 'visible_indices', ())
         if not bar.vertical or not visible:
@@ -132,6 +287,8 @@ class _RailViewport(QObject):
             self._start = self._capacity = self._rows = 0
             self._cabinet = self._boundary = self._removed = self._limit = 0
             self._jump(0)
+            if self._handle is not None:
+                self._handle.hide()
             return
 
         # Headings can borrow the first normal band's top or the last loose
@@ -163,11 +320,21 @@ class _RailViewport(QObject):
         self._boundary = fixed - self._removed
         self._limit = max(0, end - self._removed - height)
         self._start = min(self._start, rows - 1) // capacity * capacity if capacity else 0
+        if anchor is not None:
+            self._follow_current = False
+            self._restore_folder_place(anchor)
         if self._target > self._limit or self.offset > self._limit:
             self._jump(min(self._target, self._limit))
         if self._follow_current:
             self._reveal(bar.currentIndex())
         self._place_pager()
+        body = height - self._boundary
+        if self._limit and body > 8:
+            if self._handle is None:
+                self._handle = _RailHandle(self)
+            self._handle.place(self._boundary, body, self._limit)
+        elif self._handle is not None:
+            self._handle.hide()
         bar.update()
 
     def _place_pager(self):
@@ -233,6 +400,8 @@ class _RailViewport(QObject):
         offset = round(value)
         if offset != self.offset:
             self.offset = offset
+            if self._handle is not None and offset <= self._handle.maximum():
+                self._handle.setValue(offset)
             self.bar.update(0, self._boundary, self.bar.width(), max(0, self.bar.height() - self._boundary))
 
     def _jump(self, value):
@@ -261,15 +430,25 @@ class _RailViewport(QObject):
     def _motion_changed(self, enabled):
         if not enabled:
             self._jump(self._target)
+            if self._handle is not None and self._handle._fade.state() == QVariantAnimation.State.Running:
+                self._handle._fade.stop()
+                self._handle._ink(0.0)
 
     def _wheel(self, event):
         pixels = event.pixelDelta()
+        if self._handle is not None and self._handle.isVisible() and (pixels.y() or event.angleDelta().y()):
+            self._handle.flash()
         if not pixels.isNull():
             self.scroll_by(-pixels.y())  # Trackpads already supply timed pixels/inertia.
         elif (angle := event.angleDelta().y()):
             delta = -angle / 120 * QApplication.wheelScrollLines() * self.bar.fontMetrics().height()
             self._follow_current = False
-            self._target = max(0, min(self._target + delta, self._limit))
+            # Accumulate notches in the same direction. A reversal cancels
+            # untravelled distance without restarting the frame timer.
+            base = self._target
+            if (base - self._position) * delta < 0:
+                base = self._position
+            self._target = max(0, min(base + delta, self._limit))
             if not self._preference or not self._preference.enabled:
                 self._jump(self._target)
             elif self._target != self._position and not self._motion.isActive():
@@ -300,6 +479,9 @@ class _RailViewport(QObject):
         if self._pager is not None:
             self._pager.hide()
             self._pager.deleteLater()
+        if self._handle is not None:
+            self._handle.hide()
+            self._handle.deleteLater()
         self.deleteLater()
 
 

@@ -506,9 +506,7 @@ def _folder_lines(bar, spaces, top, bottom):
                                      max(0, rect.width() - 18), _FOLDER_HEADER)
 
     anchors = spaces.header_anchors
-    first_anchor = next(iter(spaces.before), -1)
-    def start(index, rect):
-        return rect.top() + (_SPACES_HEADER if index == first_anchor else 0)
+    start = view.heading_strip_top
 
     def end(index):
         return start(index, _body_band(view, index)) + _FOLDER_HEADER * len(spaces.before[index])
@@ -522,7 +520,7 @@ def _folder_lines(bar, spaces, top, bottom):
         yield from lines(spaces.before[index], rect, y)
     if spaces.after and spaces.last >= 0:
         rect = _body_band(view, spaces.last)
-        yield from lines(spaces.after, rect, rect.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after))
+        yield from lines(spaces.after, rect, start(None, rect))
 
 
 def _folder_hit(bar, pos):
@@ -696,6 +694,30 @@ def _damage_tiles(bar, spaces, view, damage, start, stop, shift):
             yield index, ordinal + col, _pin_cell(band, y, col, spaces.columns)
 
 
+def _first_body_item(bar):
+    """First painted heading, grid row or regular tab touching the scrollable area."""
+    view, spaces = _viewport(bar), bar._zen_spaces
+    top, end = view.boundary(), bar.height() - 1
+    heading = next(_folder_lines(bar, spaces, top, end), None)
+    if heading is not None:
+        end = heading[2].top() - 1  # Only look for tabs above this heading.
+    if top <= end:
+        damage = QRect(0, top, bar.width(), end - top + 1)
+        tile = next(_damage_tiles(bar, spaces, view, damage, spaces.loose_rows,
+                                  len(spaces.paint_rows), view.body_shift()), None)
+        if tile is not None:
+            return spaces.tabs.widget(tile[0]), tile[2].top() - top
+        indices = spaces.visible_indices
+        n = bisect_left(indices, top + view.body_shift(), bisect_left(indices, spaces.pin_total),
+                        key=lambda i: view.band(i).bottom())
+        if n < len(indices):
+            rect = _rail_row(bar, indices[n])
+            if not rect.isEmpty() and rect.top() <= end:
+                return spaces.tabs.widget(indices[n]), rect.top() - top
+    if heading is not None:
+        return heading[0], heading[2].top() - top
+
+
 def _paint_regular(painter, bar, spaces, view, region, pointer):
     indices = spaces.visible_indices
     damage = region.boundingRect()
@@ -853,6 +875,7 @@ def _install_tab_style(bar):
     # Patch the live tab classes, not a temporary import made during startup.
     type(bar)._zen_rail_rect = _rail_row
     type(bar)._zen_rail_index = _rail_index
+    type(bar)._zen_first_body_item = _first_body_item
     for owner, name, method in (
         (type(bar._tab_widget()), 'setTabIcon', _set_rail_icon),
         (type(bar._our_style), 'drawControl', _draw_tab_control),

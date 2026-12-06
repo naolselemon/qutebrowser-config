@@ -56,6 +56,7 @@ class _Spaces(QObject):
         self.columns = self._columns()
         self.before = {}
         self.header_anchors = ()
+        self.heading_slots = {}  # Visible path -> (native anchor or trailing strip, slot).
         self.after = ()
         self._layout_timer = QTimer(self)
         self._layout_timer.setSingleShot(True)
@@ -195,6 +196,8 @@ class _Spaces(QObject):
              self.folded_rows, self.grid, self.columns) = layout
             self.paint_rows = paint_rows
             self.header_anchors = tuple(sorted(before))
+            self.heading_slots = {name: (index, slot) for index, entries in chain(before.items(), ((None, self.after),))
+                                  for slot, (name, _) in enumerate(entries)}
             self.bar.refresh()
             self.bar.update()
         viewport = getattr(self.bar, '_zen_rail_viewport', None)
@@ -244,8 +247,14 @@ class _Spaces(QObject):
             raise cmdutils.CommandError(f'No space named “{name}”. Use :space-list or :space-create.')
         return name
 
+    def _remember_place(self):
+        view = getattr(self.bar, '_zen_rail_viewport', None)
+        if view is not None:
+            view.remember_folder_place()
+
     def create(self, text):
         name = self._name(text, new=True)
+        self._remember_place()
         self._ensure_path(name)
         self._index_tree()
         self.refresh_layout()
@@ -254,6 +263,7 @@ class _Spaces(QObject):
 
     def toggle(self, text):
         name = self._name(text)
+        self._remember_place()
         self.names[name] = not self.names[name]
         self._index_folds()
         self.refresh_layout()
@@ -264,6 +274,7 @@ class _Spaces(QObject):
         name = self._name(text)
         if name in self._parents.values():
             raise cmdutils.CommandError(f'Space “{name}” has subfolders. Delete its subfolders first.')
+        self._remember_place()
         parent = self._parents.pop(name)
         del self.names[name]
         del self.heading_info[name]
@@ -292,6 +303,7 @@ class _Spaces(QObject):
         splits = getattr(self.window, '_zen_splits', None)
         other = splits.partner(current) if splits is not None else None
         pages = [current] if other is None else sorted((current, other), key=self.tabs.indexOf)
+        self._remember_place()
         self.changing = True
         try:
             for tab in pages:

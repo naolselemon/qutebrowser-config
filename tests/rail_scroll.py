@@ -18,8 +18,8 @@ def exercise():
     from PyQt6.QtTest import QTest
     from qutebrowser.commands.runners import CommandRunner
     from qutebrowser.qt.core import QPoint, QPointF, Qt, QTimer
-    from qutebrowser.qt.gui import QColor, QIcon, QImage, QPixmap, QWheelEvent
-    from qutebrowser.qt.widgets import QApplication, QToolButton
+    from qutebrowser.qt.gui import QColor, QCursor, QIcon, QImage, QPixmap, QWheelEvent
+    from qutebrowser.qt.widgets import QApplication, QScrollBar, QToolButton
     from qutebrowser.utils import objreg
 
     report = Path(os.environ['QUTE_WORKSPACE_TEST']) / 'report'
@@ -36,6 +36,12 @@ def exercise():
         window.show()
         window.activateWindow()
         until(lambda: bar.isVisible() and bar.width() == 218, 'Rail did not open')
+
+        def scroll_handle():
+            return next((h for h in bar.findChildren(QScrollBar)
+                         if h.isVisible() and h.accessibleName() == 'Scroll sidebar tabs'), None)
+
+        assert scroll_handle() is None, 'A single tab got a scrollbar'
 
         # No extra web engines need to load a page. Unique real QIcons let us
         # locate a tab on the actual rendered surface, independently of both
@@ -88,11 +94,16 @@ def exercise():
             assert point is not None and bar.rect().contains(point), ('Not a visible target', point)
             QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, pos=bar.mapTo(window, point))
 
-        def wheel(point, *, angle=0, pixels=0, phase=Qt.ScrollPhase.NoScrollPhase):
-            event = QWheelEvent(QPointF(point), QPointF(bar.mapToGlobal(point)), QPoint(0, pixels),
-                                QPoint(0, angle), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
-                                phase, False)
-            QApplication.sendEvent(bar, event)
+        def wheel(point, *, angle=0, pixels=0, phase=Qt.ScrollPhase.NoScrollPhase, receiver=None):
+            receiver = bar if receiver is None else receiver
+            event = QWheelEvent(QPointF(receiver.mapFrom(bar, point)), QPointF(bar.mapToGlobal(point)),
+                                QPoint(0, pixels), QPoint(0, angle), Qt.MouseButton.NoButton,
+                                Qt.KeyboardModifier.NoModifier, phase, False)
+            QApplication.sendEvent(receiver, event)
+
+        def move(point):
+            QCursor.setPos(bar.mapToGlobal(point))
+            QTest.mouseMove(window.windowHandle(), pos=bar.mapTo(window, point))
 
         def steady_key(key, tab):
             QTest.keyClick(window.windowHandle(), key)
@@ -108,6 +119,41 @@ def exercise():
         fixed = frame().copy(0, 0, bar.width(), fixed_height)
         changes = []
         tabs.currentChanged.connect(changes.append)
+
+        # Compare actual thumb pixels with the resting gutter at the same
+        # scroll offset. Never infer appearance from the scrollbar's value.
+        grip = until(scroll_handle, 'Missing scrollbar on overflow')
+        move(pin)
+        edge = grip.geometry().center().x()
+        y = grip.y() + 6
+
+        def ink():
+            return frame().copy(edge - 1, y, 3, 7)
+
+        resting = ink()
+        wheel(pin, angle=120)  # Already at the top: only the scroll cue changes.
+        until(lambda: ink() != resting, 'Wheel did not reveal the thumb')
+        until(lambda: ink() == resting, 'Idle thumb did not fade away')
+        move(QPoint(edge, grip.geometry().center().y()))
+        until(lambda: ink() != resting, 'Edge hover did not reveal the thumb')
+        QTest.qWait(920)
+        assert ink() != resting, 'Thumb disappeared under a stationary pointer'
+
+        start = QPoint(edge, y)
+        move(start)
+        left = Qt.MouseButton.LeftButton
+        QTest.mousePress(window.windowHandle(), left, pos=bar.mapTo(window, start))
+        move(QPoint(edge, grip.geometry().center().y()))
+        assert not mark(first) and not mark(last), 'Dragging skipped the middle of the list'
+        move(QPoint(edge, grip.geometry().bottom()))
+        assert mark(last) and mark(loose) == pin and label('SPACES') == title
+        move(start)
+        QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, start))
+        assert mark(first) == row and not changes and list(browser.widgets()) == pages
+        wheel(start, pixels=-11, receiver=grip)
+        assert mark(first).y() == row.y() - 11, 'Wheel over the handle lost native trackpad displacement'
+        wheel(start, pixels=11, receiver=grip)
+        move(pin)
 
         # Real Qt trackpad phases over a fixed pin. Even a small displacement
         # moves the folder heading, filed pin and regular row by the same amount.
@@ -146,6 +192,26 @@ def exercise():
         assert len(samples) > 1 and min(samples) < row.y(), ('Wheel notch did not animate', samples)
         assert frame().copy(0, 0, bar.width(), fixed_height) == fixed
 
+        # Reverse an in-flight burst before Qt can paint the queued notches.
+        # The first changed frame must move with the new input, in either direction.
+        marker = pages[5]
+        for sign in (1, -1):
+            y = mark(marker).y()
+            wheel(title, angle=sign * 60)
+            until(lambda: mark(marker).y() != y, 'Initial wheel motion never started')
+            for _ in range(3):
+                wheel(title, angle=sign * 120)
+            turn_y = mark(marker).y()
+            wheel(title, angle=-sign * 60)
+
+            def reversed_frame():
+                distance = sign * (turn_y - mark(marker).y())
+                assert distance >= 0, 'Rail continued in the old direction after reversal'
+                return distance > 0
+
+            until(reversed_frame, 'Rail did not reverse')
+        assert not changes and mark(loose) == pin
+
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Reduced motion was not delivered')
         before = mark(first)
@@ -153,6 +219,29 @@ def exercise():
         immediate = mark(first)
         QTest.qWait(120)
         assert immediate is not None and immediate.y() > before.y() and immediate == mark(first), 'Reduced wheel motion did not snap'
+
+        # The compact rail must keep the grab outside its footprint and close
+        # on release, without another mouse move. Run mirrored on the right.
+        run('set tabs.position right')
+        run('set tabs.show switching')
+        away = QPoint(-80, bar.height() // 2)
+        move(away)
+        move(QPoint(bar.width() - 1, bar.height() // 2))
+        until(lambda: bar.isVisible() and grip.x() == 0, 'Right rail did not expose an inward-facing handle')
+        wheel(title, pixels=10000)
+        start = QPoint(grip.width() // 2, grip.y() + 6)
+        move(start)
+        QTest.mousePress(window.windowHandle(), left, pos=bar.mapTo(window, start))
+        away = QPoint(-24, grip.geometry().bottom())
+        move(away)
+        QTest.qWait(260)
+        assert bar.isVisible() and mark(last), 'Compact sidebar lost its scrollbar drag'
+        QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, away))
+        until(lambda: not bar.isVisible(), 'Compact sidebar stayed open after releasing over the page')
+        assert tabs.currentWidget() is loose
+        run('set tabs.position left')
+        run('set tabs.show always')
+        until(lambda: bar.isVisible() and grip.x() > 0, 'Left rail did not restore its handle')
 
         def bottom():
             for _ in range(80):
@@ -174,6 +263,41 @@ def exercise():
         assert mark(first).y() > title.y()
         steady_key(Qt.Key.Key_F7, last)
         assert mark(loose) == pin and mark(first) is None
+
+        # Use painted coordinates, not tab indices: several pins can share a
+        # row, and an empty folder can share a native band with another heading.
+        spaces.restore([{'name': 'Index', 'tabs': []}, {'name': 'Filed', 'tabs': [1]},
+                        {'path': ['Filed', 'Child'], 'tabs': [2]}, {'name': 'Later', 'tabs': []}], pages)
+        wheel(title, pixels=10000)
+        seam = bar._zen_rail_viewport.boundary()
+        wheel(title, pixels=seam + 4 - mark(first).y())
+        reference = mark(pages[4])
+        assert reference is not None and not label('Filed')
+        for command in ('space-toggle Filed', 'space-toggle Filed',
+                        'space-create Index/Notes', 'space-delete Index/Notes'):
+            run(command)
+            QTest.qWait(25)  # Allow pending selection/layout signals to settle.
+            assert mark(pages[4]) == reference, (command, 'moved the visible unpinned rows')
+
+        wheel(title, pixels=10000)
+        wheel(title, pixels=seam + 8 - label('Filed').y())
+        parent = label('Filed')
+        click(label('Child'))
+        assert mark(filed) is None and label('Filed') == parent, 'A fold below moved the heading above it'
+        click(label('Child'))
+        assert mark(filed) is not None and label('Filed') == parent
+
+        # The first visible row is now a pin inside the nested folder. Closing
+        # its ancestor should show that ancestor at the seam, not a random row.
+        wheel(title, pixels=seam + 4 - mark(filed).y())
+        assert mark(filed) is not None and label('Filed') is None
+        run('space-toggle Filed')
+        QTest.qWait(25)
+        folded = label('Filed')
+        assert folded and seam <= folded.y() < seam + 25 and mark(filed) is None
+        click(folded)
+        assert label('Filed') == folded and mark(filed) is not None
+        assert tabs.currentWidget() is last and mark(loose) == pin
 
         # Loose-only shelf: no ghost SPACES strip. The body still scrolls
         # independently even when the wheel gesture starts over its fixed pins.
@@ -239,7 +363,9 @@ def exercise():
         assert not mark(top) and mark(end) and not changes
         click(mark(end))
         assert tabs.currentWidget() is end
-        report.write_text('Wheel, trackpad, fixed paint, scrolled picks, keyboard reveal, reduced motion and pin paging passed.\nPASS\n')
+        window.resize(1000, 2200)
+        until(lambda: scroll_handle() is None and mark(top) and mark(end), 'Scrollbar remained when all rows fit')
+        report.write_text('Quiet handle reveal, fade, drag, compact release and overflow; wheel reversals, trackpad, fixed paint, folder anchoring, reduced motion and pin paging passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:
