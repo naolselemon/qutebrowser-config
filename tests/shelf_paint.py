@@ -87,7 +87,9 @@ def exercise():
         spaces.restore(records, [loose])
         until(lambda: bar.isVisible() and bar.tabRect(0).height() > 150, 'Empty shelf not laid out')
         frame, labels = full_frame()
-        assert labels['SPACES'].y() < labels['Fold'].y() < labels['Gap'].y() < labels['End'].y()
+        assert labels['Spaces'].y() < labels['Fold'].y() < labels['Gap'].y() < labels['End'].y()
+        assert labels['04'].x() > labels['Spaces'].x() and labels['04'].y() < labels['Fold'].y()
+        matches(frame, strip(labels['Spaces']), strip(labels['04']))
         matches(frame, strip(labels['Gap']), strip(labels['End']))
 
         # No fixture websites: the additional native tabs have no load_url.

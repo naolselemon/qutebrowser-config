@@ -237,8 +237,12 @@ class _RailViewport(QObject):
         self._preference = preference
         self.offset = self._limit = self._removed = 0
         self._cabinet = self._boundary = 0
-        self.breadcrumb = ''
-        self._crumb_start = self._crumb_stop = 0
+        self.route = ()
+        self.stack_depth = 0.0
+        self._path = ''
+        self._seam_start = self._seam_stop = self._tail = 0
+        self._indexed_before = None
+        self._header_offsets = {}
         self._start = self._capacity = self._rows = 0
         self._pager = None
         self._handle = None
@@ -306,49 +310,94 @@ class _RailViewport(QObject):
             return band.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after)
         return band.top() + (_SPACES_HEADER if index == spaces.header_anchors[0] else 0)
 
-    def _breadcrumb_interval(self, spaces, y):
-        """Header at the seam → its parent. Tiles below the header → their own folder."""
-        def strip_top(index):
-            return self.heading_strip_top(index, self.band(index))
+    def _index_strips(self, spaces):
+        # Spaces publishes a fresh `before` map whenever the grid or headings
+        # change. Resizes and selection reveals generally reuse the same index.
+        if self._indexed_before is spaces.before:
+            return
+        self._indexed_before = spaces.before
+        self._header_offsets.clear()
+        headings = 0
+        for index in spaces.header_anchors:
+            row = bisect_left(spaces.paint_rows, index, spaces.loose_rows, key=lambda entry: entry[0][0])
+            self._header_offsets[index] = headings + row - spaces.loose_rows, row
+            headings += len(spaces.before[index])
 
-        anchors = spaces.header_anchors
-        # Trailing empty headings and the shelf tail can share the last pin's
-        # native band. With no pins, all headings borrow the first regular band.
-        tail = (self.heading_strip_top(None, self.band(spaces.last)) if spaces.pin_total else
-                strip_top(anchors[0]) + _FOLDER_HEADER * len(spaces.before[anchors[0]]))
-        if y >= tail:
-            end = tail + len(spaces.after) * _FOLDER_HEADER
-            if y >= end:
-                return end, float('inf'), ''
-            start, entries = tail, spaces.after
-        else:
-            n = bisect_right(anchors, y, key=strip_top)
-            stop = strip_top(anchors[n]) if n < len(anchors) else tail
-            if not n:
-                return 0, stop, ''
-            index = anchors[n - 1]
-            start, entries = strip_top(index), spaces.before[index]
+    def _row_interval(self, y, start, stop, rank, first, last, index_at, path):
+        """Find the one painted row (or the gap between two), without materializing rectangles."""
+        shift = self.body_shift()
+        seam = y - shift
+        rect = self.bar._zen_rail_rect
+        n = first + bisect_left(range(first, last), seam, key=lambda i: rect(index_at(i)).bottom())
+        rank += n - first
+        if n < last:
+            row = rect(index_at(n))
+            if row.top() <= seam:
+                return row.top() + shift, row.bottom() + 1 + shift, rank, True, path
+            stop = row.top() + shift
+        if n > first:
+            start = rect(index_at(n - 1)).bottom() + 1 + shift
+        return start, stop, rank, False, path
+
+    def _seam_interval(self, spaces, y):
+        """Return [start, stop), completed item count, crossing-item flag and canonical folder."""
+        anchors, rows = spaces.header_anchors, spaces.paint_rows
+        if y >= self._tail:
+            # Trailing empty headings and the shelf tail can share the last
+            # pin's native band. With no pins, the first ordinary band hosts them.
+            start, entries = self._tail, spaces.after
+            rank = len(spaces.heading_slots) + len(rows) - spaces.loose_rows - len(entries)
             end = start + len(entries) * _FOLDER_HEADER
             if y >= end:
+                visible = spaces.visible_indices
+                first = bisect_left(visible, spaces.pin_total)
+                stop = len(visible)
+                if visible[-1] >= self.bar.count():  # A close can precede the queued regroup.
+                    stop = bisect_left(visible, self.bar.count(), first)
+                return self._row_interval(y, end, float('inf'), rank + len(entries),
+                                          first, stop, visible.__getitem__, '')
+        else:
+            def strip_top(index):
+                return self.heading_strip_top(index, self.band(index))
+
+            n = bisect_right(anchors, y, key=strip_top)
+            stop = strip_top(anchors[n]) if n < len(anchors) else self._tail
+            if not n:
+                return 0, stop, 0, False, ''
+            index = anchors[n - 1]
+            start, entries = strip_top(index), spaces.before[index]
+            rank, first = self._header_offsets[index]
+            end = start + len(entries) * _FOLDER_HEADER
+            if y >= end:
+                last = self._header_offsets[anchors[n]][1] if n < len(anchors) else len(rows)
                 path, count = entries[-1]
-                return end, stop, path if count and not spaces.is_folded(path) else ''
+                return self._row_interval(y, end, stop, rank + len(entries), first, last,
+                                          lambda i: rows[i][0][0],
+                                          path if count and not spaces.is_folded(path) else '')
         slot = (y - start) // _FOLDER_HEADER
         start += slot * _FOLDER_HEADER
-        return start, start + _FOLDER_HEADER, entries[slot][0].rpartition('/')[0]
+        return start, start + _FOLDER_HEADER, rank + slot, True, entries[slot][0].rpartition('/')[0]
 
-    def _sync_breadcrumb(self, spaces):
+    def _sync_header(self, spaces):
+        if not self.bar.vertical or not getattr(spaces, 'visible_indices', ()):
+            changed = bool(self.route or self.stack_depth)
+            self._path, self.route, self.stack_depth = '', (), 0.0
+            return changed
         y = self._boundary + self.body_shift()
-        if not spaces.names or spaces.last < 0:
-            text = ''
-        elif self._crumb_start <= y < self._crumb_stop:
-            return False  # Same folder run: no Qt geometry calls or text layout.
-        else:
-            self._crumb_start, self._crumb_stop, path = self._breadcrumb_interval(spaces, y)
-            text = '› ' + unquote(path.replace('/', ' › ')) if path else ''
-        if text == self.breadcrumb:
-            return False
-        self.breadcrumb = text
-        return True
+        changed = False
+        if not self._seam_start <= y < self._seam_stop:
+            (self._seam_start, self._seam_stop, self._rank, self._crossing,
+             path) = self._seam_interval(spaces, y)
+            if path != self._path:
+                self._path = path
+                self.route = tuple(map(unquote, path.split('/'))) if path else ()
+                changed = True
+        depth = float(self._rank)
+        if self._crossing and self._preference and self._preference.enabled:
+            depth += (y - self._seam_start) / (self._seam_stop - self._seam_start)
+        changed |= depth != self.stack_depth
+        self.stack_depth = depth
+        return changed
 
     def _restore_folder_place(self, anchor):
         item, gap = anchor
@@ -383,16 +432,19 @@ class _RailViewport(QObject):
         anchor, self._folder_anchor = self._folder_anchor, None
         spaces = getattr(bar, '_zen_spaces', None)
         visible = getattr(spaces, 'visible_indices', ())
-        self._crumb_start = self._crumb_stop = 0
+        self._seam_start = self._seam_stop = 0
         if not bar.vertical or not visible:
+            self._indexed_before = None
+            self._header_offsets.clear()
             if self._pager is not None:
                 self._pager.hide()
             self._start = self._capacity = self._rows = 0
             self._cabinet = self._boundary = self._removed = self._limit = 0
-            self.breadcrumb = ''
             self._active_band = self._active_page = self._active_folder = None
             self._sync_compass()
             self._jump(0)
+            self._sync_header(spaces)
+            bar.update()  # Clear the previous header even when offset was already zero.
             if self._handle is not None:
                 self._handle.hide()
             return
@@ -426,6 +478,13 @@ class _RailViewport(QObject):
         self._boundary = fixed - self._removed
         self._limit = max(0, end - self._removed - height)
         self._start = min(self._start, rows - 1) // capacity * capacity if capacity else 0
+        self._index_strips(spaces)
+        if not folders:
+            self._tail = fixed
+        elif spaces.pin_total:
+            self._tail = self.heading_strip_top(None, self.band(spaces.last))
+        else:
+            self._tail = cabinet + _SPACES_HEADER + _FOLDER_HEADER * len(spaces.before[spaces.first])
         self._locate_current()
         if anchor is not None:
             self._follow_current = False
@@ -442,7 +501,7 @@ class _RailViewport(QObject):
             self._handle.place(self._boundary, body, self._limit)
         elif self._handle is not None:
             self._handle.hide()
-        self._sync_breadcrumb(spaces)
+        self._sync_header(spaces)
         self._sync_compass(force=True)
         bar.update()
 
@@ -550,11 +609,11 @@ class _RailViewport(QObject):
             if self._handle is not None and offset <= self._handle.maximum():
                 self._handle.setValue(offset)
             self._sync_compass()
-            spaces = self.bar._zen_spaces
-            if self._sync_breadcrumb(spaces):
-                top = self._cabinet  # Invalidate the title only when its displayed path changes.
-            else:
-                top = self.fold_top() if spaces.names else self._boundary
+            spaces = getattr(self.bar, '_zen_spaces', None)
+            changed = self._sync_header(spaces)
+            top = self._boundary
+            if spaces is not None and spaces.names:
+                top = self._cabinet if changed else self.fold_top()
             self.bar.update(0, top, self.bar.width(), max(0, self.bar.height() - top))
 
     def _jump(self, value):
@@ -586,8 +645,10 @@ class _RailViewport(QObject):
             if self._handle is not None and self._handle._fade.state() == QVariantAnimation.State.Running:
                 self._handle._fade.stop()
                 self._handle._ink(0.0)
-        if self.offset and self.bar._zen_spaces.names:
-            self.bar.update(0, self.fold_top(), self.bar.width(), self.bar.height() - self.fold_top())
+        spaces = getattr(self.bar, '_zen_spaces', None)
+        self._sync_header(spaces)
+        if spaces is not None and spaces.names:
+            self.bar.update(0, self._cabinet, self.bar.width(), self.bar.height() - self._cabinet)
 
     def _glide_to(self, value):
         self._target = max(0, min(value, self._limit))

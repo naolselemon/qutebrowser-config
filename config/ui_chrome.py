@@ -22,7 +22,7 @@ from qutebrowser.qt.core import (
     QVariantAnimation, Qt,
 )
 from qutebrowser.qt.gui import (
-    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPalette,
+    QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPalette,
     QIcon, QPainterPath, QPen, QPixmap,
     QTextLayout, QTextOption,
 )
@@ -629,62 +629,118 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
     painter.restore()
 
 
-def _draw_cabinet(p, area, count, breadcrumb, palette, accent, foreground, small_font):
-    if area.isEmpty():
+def _station_layout(width, count, route, font):
+    """Lay out literal folder names, keeping the current stop before older ancestors."""
+    root_font = QFont(font)
+    root_font.setPixelSize(13)
+    root_font.setWeight(QFont.Weight.DemiBold)
+    label_font = QFont(font)
+    label_font.setPixelSize(11)
+    root_fm, fm = QFontMetrics(root_font), QFontMetrics(label_font)
+    left, right = 14, width - 14
+    span = max(0, right - left)
+    root = 'Spaces'
+    root_width = root_fm.horizontalAdvance(root) + 1
+    tally = '' if route else f'{count:02d}'
+    if not route:
+        root = root_fm.elidedText(root, Qt.TextElideMode.ElideRight,
+                                  max(0, span - fm.horizontalAdvance(tally) - 6))
+    elif span - root_width - 8 < min(27, fm.horizontalAdvance(route[-1])):
+        root = ''  # The origin dot still identifies Spaces on a very slim rail.
+    root_width = root_fm.horizontalAdvance(root) + 1 if root else 0
+    stops = [(root, left, root_width)]
+    if route:
+        room = max(0, span - root_width - 8)
+        leaf = fm.elidedText(route[-1], Qt.TextElideMode.ElideMiddle, room)
+        labels = [(leaf, fm.horizontalAdvance(leaf) + 1)]
+        used = labels[0][1]
+        for i in range(len(route) - 2, -1, -1):
+            w = fm.horizontalAdvance(route[i]) + 1
+            if used + 8 + w > room:
+                break
+            labels.append((route[i], w))
+            used += 8 + w
+        gap = 8 + min(30, max(0, room - used) / len(labels))
+        x = left + root_width
+        for label, w in reversed(labels):
+            x += gap
+            stops.append((label, x, w))
+            x += w
+    return root_font, label_font, stops, tally
+
+
+def _back_pages(p, l, r, front, depth, paper, edge):
+    # One permanent flyleaf. Each passed row slips a sheet in at the front;
+    # beyond four exposed edges the oldest slips out at the back. No history,
+    # timer or extra layout height, even thousands of tabs into the rail.
+    depth += 1
+    whole = int(depth)
+    for i in range(max(0, whole - 4), whole + bool(depth > whole)):
+        age = depth - i
+        fade = min(1., 5. - age)
+        if fade <= 0:
+            continue
+        x, y = l + 2.8 * age, front - 2.05 * age
+        end = r - 2.8 * age
+        if end - x < 14:
+            continue
+        page = QPainterPath(QPointF(x, front + 1))
+        page.lineTo(x, y + 2)
+        page.quadTo(x, y, x + 2.5, y)
+        page.lineTo(end - 6, y)
+        page.lineTo(end, y + 2.8)
+        page.lineTo(end, front + 1)
+        page.closeSubpath()
+        p.setBrush(paper)
+        p.setPen(QPen(_tint(edge, fade * (.67 - age * .075)), .85))
+        p.drawPath(page)
+
+
+def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
+    """Fixed face: only the backing edges move. The folded rail below owns its motion."""
+    width, top = bar.width(), view.cabinet_top()
+    l, r, front = 7.5, width - 7.5, top + 10.
+    if r <= l:
         return
+    key = width, count, view.route, bar.font()
+    cache = getattr(view, '_switchyard_face', None)
+    if cache is None or cache[0] != key:
+        cache = view._switchyard_face = key, _station_layout(*key)
+    root_font, label_font, stops, tally = cache[1]
+    paper = QColor(palette['lighter_background'])
     p.save()
-    p.setBrush(QColor(palette['lighter_background']))
-    p.setPen(QPen(_tint(accent, .49)))
-    # A raised index tab silhouettes the cabinet even when every file is shut.
-    l, t, r, b = area.left(), area.top(), area.right(), area.bottom()
-    shoulder = min(l + 72, l + area.width() * .57)
-    path = QPainterPath(QPointF(l, t + 7))
-    path.quadTo(l, t, l + 7, t)
-    path.lineTo(shoulder, t)
-    path.cubicTo(shoulder + 4, t, shoulder + 5, t + 6, shoulder + 10, t + 6)
-    path.lineTo(r - 7, t + 6)
-    path.quadTo(r, t + 6, r, t + 13)
-    path.lineTo(r, b - 7)
-    path.quadTo(r, b, r - 7, b)
-    path.lineTo(l + 7, b)
-    path.quadTo(l, b, l, b - 7)
-    path.closeSubpath()
-    p.drawPath(path)
-    right = r - 9
-    if not breadcrumb:
-        # The count describes the whole cabinet. While browsing a folder, its
-        # path gets this space instead; the outline and fold never change size.
-        text = str(count)
-        p.setFont(small_font)
-        bw = max(21, p.fontMetrics().horizontalAdvance(text) + 10)
-        badge = QRectF(right - bw, t + 10, bw, 16)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_tint(accent, .16))
-        p.drawRoundedRect(badge, 4, 4)
-        p.setPen(foreground)
-        p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), text)
-        right = badge.left() - 6
-    font = QFont(small_font)
-    font.setBold(True)
-    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.25)
-    p.setFont(font)
-    p.setPen(foreground)
-    heading = QRectF(l + 12, t + 6, max(0, right - l - 12), 18)
+    _back_pages(p, l, r, front, view.stack_depth, paper, foreground)
+    p.fillRect(QRectF(l, front, r - l, view.boundary() - front), paper)
+    p.setPen(QPen(_tint(foreground, .32), .8))
+    p.drawLine(QPointF(l, front), QPointF(r, front))
+
+    left, right, y = stops[0][1] + 4.5, max(stops[0][1] + 4.5, r - 6), top + 24.5
+    p.setPen(QPen(_tint(foreground, .44), 1.))
+    p.drawLine(QPointF(left - 3, y), QPointF(right, y))
+    if not tally:
+        p.setPen(QPen(accent, 1.35))
+        p.drawLine(QPointF(left, y), QPointF(min(stops[-1][1] + 4.5, right), y))
     align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    label_width = p.fontMetrics().horizontalAdvance('SPACES') if breadcrumb else 0
-    if breadcrumb and heading.width() - label_width < 45:
-        # On a slim rail the folder icon leaves more room for the leaf name.
-        _draw_folder_icon(p, heading.left() - 3, heading.center().y() - 6, accent, foreground, True)
-        label_width = 18
-    else:
-        p.drawText(heading, align, 'SPACES')
-    if breadcrumb:
-        room = heading.adjusted(label_width + 4, 0, 0, 0)
-        if room.width() > 10:
-            p.setFont(small_font)
-            p.setPen(accent)
-            p.drawText(room, align, p.fontMetrics().elidedText(
-                breadcrumb, Qt.TextElideMode.ElideLeft, int(room.width())))
+    for i, (label, x, w) in enumerate(stops):
+        current = i == len(stops) - 1
+        p.setFont(label_font if i else root_font)
+        p.setPen(foreground if current or not i else _tint(foreground, .84))
+        if label:
+            p.drawText(QRectF(x, front - 1.5, w + 1, 15), align, label)
+        p.setPen(QPen(accent, 1.2))
+        p.setBrush(accent if current else paper)
+        p.drawEllipse(QPointF(min(x + 4.5, right), y), 2.6, 2.6)
+    if tally:
+        p.setFont(label_font)
+        p.setPen(foreground)
+        p.drawText(QRectF(l, front - 1.5, max(0, right - l), 15),
+                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tally)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_tint(accent, .80))
+        # Count stays exact even when only a handful of dots fit.
+        dots = min(count, 5, max(0, int((right - left - stops[0][2]) // 9)))
+        for i in range(dots):
+            p.drawEllipse(QPointF(right - 1.5 - 9 * i, y), 1.35, 1.35)
     p.restore()
 
 
@@ -911,19 +967,27 @@ def _paint_tabs(bar, event):
     cabinet_visible = bool(spaces.names and 0 <= spaces.last < bar.count())
     animated = cabinet_visible and view.offset and view._preference and view._preference.enabled
     if cabinet_visible:
-        small_font = QFont(painter.font())
-        small_font.setPixelSize(11)
-        last = _body_band(view, spaces.last)
-        end = (last.bottom() + 1 if spaces.pin_total else
-               last.top() + _shelf_padding(bar, spaces.last)[0])
         top = view.cabinet_top()
-        # The cabinet body scrolls; its title and folded edge stay in place.
-        painter.save()
-        painter.setClipRect(QRect(0, top, bar.width(), max(boundary, end) - top))
-        cabinet = QRectF(0, top, bar.width(), max(_SPACES_HEADER + 14, end - top))
-        _draw_cabinet(painter, cabinet.adjusted(7.5, 5.5, -7.5, -8.5),
-                      len(spaces.names), view.breadcrumb, palette, accent, foreground, small_font)
-        painter.restore()
+        if not body.isEmpty():
+            last = _body_band(view, spaces.last)
+            end = (last.bottom() + 1 if spaces.pin_total else
+                   last.top() + _shelf_padding(bar, spaces.last)[0])
+            if end > boundary:
+                # Only the header changes identity; keep the original folder
+                # tray and its rounded foot underneath the scrollable tiles.
+                painter.save()
+                painter.setClipRegion(body)
+                painter.setPen(QPen(_tint(accent, .49)))
+                painter.setBrush(QColor(palette['lighter_background']))
+                painter.drawRoundedRect(QRectF(7.5, boundary - 8, max(0, bar.width() - 15),
+                                               max(0, end - boundary - .5)), 7, 7)
+                painter.restore()
+        header = QRect(0, top, bar.width(), boundary - top)
+        if fixed.intersects(header):
+            painter.save()
+            painter.setClipRect(header)
+            _draw_switchyard(painter, bar, view, len(spaces.names), palette, accent, foreground)
+            painter.restore()
     if not body.isEmpty():
         painter.setClipRegion(body)
         _paint_regular(painter, bar, spaces, view, body, pointer, animated)

@@ -76,8 +76,8 @@ def js(tab, code):
     return result[0]
 
 
-def rail_text(bar):
-    """Record the painted labels and their centers, including scroll offsets."""
+def rail_text(bar, *, body=False):
+    """Record painted label centers; body lookups exclude the fixed station and pins."""
     from unittest.mock import patch
     from PyQt6.QtGui import QPainter
     from qutebrowser.qt.core import QPoint
@@ -87,12 +87,17 @@ def rail_text(bar):
 
     def trace(painter, *args):
         if len(args) == 3 and hasattr(args[0], 'center') and isinstance(args[2], str):
-            point = painter.boundingRect(*args).center()
-            placements.append((args[2], QPoint(round(point.x()), round(point.y()))))
+            center = painter.boundingRect(*args).center()
+            point = QPoint(round(center.x()), round(center.y()))
+            if not painter.hasClipping() or painter.clipRegion().contains(point):
+                placements.append((args[2], painter.worldTransform().map(point)))
         return draw_text(painter, *args)
 
     with patch.object(QPainter, 'drawText', trace):
         bar.grab()
+    if body:
+        seam = bar._zen_rail_viewport.boundary()
+        return [(text, point) for text, point in placements if point.y() >= seam]
     return placements
 
 
@@ -202,7 +207,7 @@ def exercise():
             {'name': 'Field Notes', 'tabs': []}, {'name': 'Archive', 'tabs': []}]
         def click_heading(name, *, button=Qt.MouseButton.LeftButton):
             until(lambda: bar.isVisible() and not bar.geometry().isEmpty(), 'Rail not laid out')
-            point = next((pt for label, pt in rail_text(bar) if label == name), None)
+            point = next((pt for label, pt in rail_text(bar, body=True) if label == name), None)
             assert point is not None, ('Missing painted folder', name)
             pos = bar.mapTo(w, point + QPoint(4, 0))
             QTest.mouseClick(w.windowHandle(), button, pos=pos)
@@ -254,12 +259,12 @@ def exercise():
               'Empty folders not laid out')
         assert row_logo(bar, blank) == icon_image(bar, QApplication.windowIcon()), 'Wrong about:blank artwork'
         headings = dict(rail_text(bar))
-        assert 'PINNED' not in headings and 'SPACES' in headings, (headings, bar.size(), bar.tabRect(0))
+        assert 'PINNED' not in headings and 'Spaces' in headings, (headings, bar.size(), bar.tabRect(0))
         click_heading('Archive')
         assert w._zen_spaces.names['Archive'] and not w._zen_spaces.names['Field Notes']
         assert tabs.currentWidget() is blank and tabs.count() == 1
         run('space-toggle Archive')
-        check_regular_drag([headings['SPACES'], headings['Archive']])
+        check_regular_drag([headings['Spaces'], headings['Archive']])
         map_url = doc('map.html', 'Reading the contour', 'ATLAS   /   FIELD SHEET 04',
                       'Two lines mark the same height. Follow their spacing to see where the ridge steepens.',
                       [('Read the slope', 'Wide contours signal an easier traverse. Tight contours call for a closer look.'),
@@ -358,11 +363,11 @@ def exercise():
         passed('Loose and folder pins wrap at three; click, blank slots, horizontal reorder, site icons and fallback match the painted grid.')
         text = dict(rail_text(bar))
         assert 'L' not in text, 'The iconless Ledger pin painted its title initial'
-        assert 'PINNED' not in text and tile(loose).bottom() < text['SPACES'].y()
-        assert text['SPACES'].y() < text['Field Notes'].y() < text['Archive'].y()
+        assert 'PINNED' not in text and tile(loose).bottom() < text['Spaces'].y()
+        assert text['Spaces'].y() < text['Field Notes'].y() < text['Archive'].y()
         blank_address = f'{tabs.indexOf(blank) + 1:02}'
         assert bar.tabRect(tabs.indexOf(blank)).contains(text[blank_address])
-        check_regular_drag([text['Archive'], text['SPACES'], tile(loose).center(), QPoint(bar.width() // 2, 0)])
+        check_regular_drag([text['Archive'], text['Spaces'], tile(loose).center(), QPoint(bar.width() // 2, 0)])
         passed('Regular drags cannot enter pins, empty or populated folders, or the top gutter; legal drops still reorder.')
         capture = os.environ.get('QUTE_TEST_CAPTURE')
         if capture:

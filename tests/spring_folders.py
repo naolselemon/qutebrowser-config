@@ -56,7 +56,7 @@ def exercise():
             return bar._zen_rail_rect(tabs.indexOf(tab))
 
         def label(text):
-            return next((pt for name, pt in rail_text(bar) if name == text and bar.rect().contains(pt)), None)
+            return next((pt for name, pt in rail_text(bar, body=True) if name == text and bar.rect().contains(pt)), None)
 
         def heading(text):
             return until(lambda: label(text), 'Heading not painted: ' + text)
