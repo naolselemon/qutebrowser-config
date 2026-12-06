@@ -8,6 +8,7 @@ from weakref import WeakKeyDictionary
 from qutebrowser.api import cmdutils
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
+from qutebrowser.qt import sip
 from qutebrowser.qt.core import QEvent, QObject, QTimer
 from qutebrowser.utils import message, objreg
 
@@ -39,6 +40,8 @@ class _Spaces(QObject):
         self.tabs = self.browser.widget
         self.bar = self.tabs.tab_bar()
         self.names = {}  # Canonical path -> own collapsed flag, in shelf preorder.
+        self.previewed = ()  # Spring-open headings, outermost first; never serialized.
+        self._folded = set()  # Effective fold flags, indexed with visible_owner.
         self._parents = {}  # Path -> parent or None, in creation order.
         self.heading_info = {}  # Path -> (literal leaf label, depth).
         self.visible_owner = {}  # Path -> its visible heading, even inside a folded branch.
@@ -110,11 +113,28 @@ class _Spaces(QObject):
         self._index_folds()
 
     def _index_folds(self):
+        self._folded = {path for path, closed in self.names.items() if closed}
+        self._folded.difference_update(self.previewed)
         owners = {}
         for path in self.names:
             above = owners.get(self._parents[path])
-            owners[path] = above if above is not None and self.names[above] else path
+            owners[path] = above if self.is_folded(above) else path
         self.visible_owner = owners
+
+    def is_folded(self, name):
+        return name in self._folded
+
+    def preview_folders(self, paths):
+        """Override durable folds for the drag only. Repeated hits cost no layout."""
+        if paths == self.previewed:
+            return
+        paths = tuple(path for path in paths if self.names.get(path))
+        if paths != self.previewed:
+            self._remember_place()
+            self.previewed = paths
+            self._index_folds()
+            self.refresh_layout()
+            self.bar.update()  # An empty heading's arrow changes without a size change.
 
     def refresh_layout(self):
         """Index only real, visible rail rows. A split counts both its live tabs."""
@@ -150,7 +170,7 @@ class _Spaces(QObject):
                 if visible:
                     owner = self.visible_owner[name]
                     heads.setdefault(owner, i)  # First direct pin or first pin hidden by this fold.
-                    if self.names[owner]:
+                    if self.is_folded(owner):
                         folded.add(i)
             if visible:
                 visible_pins += 1
@@ -213,24 +233,45 @@ class _Spaces(QObject):
         if not self.changing:
             self._layout_timer.start(0)
 
-    def regroup(self, append=()):
+    def regroup(self, pages=(), neighbor=None, after=False):
         """Loose pins first, then each folder's direct pins in tree preorder."""
         if self.changing or self.browser.is_shutting_down:
-            return
-        if self.names or append:
+            return False
+        moved = False
+        if self.names or pages:
             groups = defaultdict(list)
             for tab in self.browser.widgets():
-                if tab.data.pinned and tab not in append:
+                if tab.data.pinned and tab not in pages:
                     groups[self.members.get(tab)].append(tab)
-            for tab in append:
-                groups[self.members.get(tab)].append(tab)
+            if pages:
+                name = self.members.get(pages[0])
+                group = groups[name]
+                slot = len(group) if neighbor is None else group.index(neighbor) + after
+                group[slot:slot] = pages
+                # Move the source, not every intervening pin. The ordinary regroup
+                # below still repairs unrelated pending native pin/order changes.
+                start = slot
+                for path in chain((None,), self.names):
+                    if path == name:
+                        break
+                    start += len(groups.get(path, ()))
+                offsets = range(len(pages))
+                if self.tabs.indexOf(pages[0]) < start:
+                    offsets = reversed(offsets)
+                for offset in offsets:
+                    index = self.tabs.indexOf(pages[offset])
+                    if index != start + offset:
+                        self.bar.moveTab(index, start + offset)
+                        moved = True
             dest = 0
             for name in chain((None,), self.names):
                 for tab in groups.get(name, ()):
                     if self.tabs.widget(dest) is not tab:
                         self.bar.moveTab(self.tabs.indexOf(tab), dest)
+                        moved = True
                     dest += 1
         self.refresh_layout()
+        return moved
 
     def _changed(self):
         # Same throttled, private-window-aware save as native session edits.
@@ -264,6 +305,7 @@ class _Spaces(QObject):
     def toggle(self, text):
         name = self._name(text)
         self._remember_place()
+        self.previewed = ()
         self.names[name] = not self.names[name]
         self._index_folds()
         self.refresh_layout()
@@ -275,6 +317,7 @@ class _Spaces(QObject):
         if name in self._parents.values():
             raise cmdutils.CommandError(f'Space “{name}” has subfolders. Delete its subfolders first.')
         self._remember_place()
+        self.previewed = ()
         parent = self._parents.pop(name)
         del self.names[name]
         del self.heading_info[name]
@@ -300,10 +343,17 @@ class _Spaces(QObject):
                 raise cmdutils.CommandError('The current tab is not in a space.')
             message.info(f'Already in “{name}”.')
             return
-        splits = getattr(self.window, '_zen_splits', None)
-        other = splits.partner(current) if splits is not None else None
-        pages = [current] if other is None else sorted((current, other), key=self.tabs.indexOf)
         self._remember_place()
+        self._file(self._pages(current), name)
+        self._changed()
+        message.info(f'Filed in “{name}”.' if name is not None else 'Removed from space; still pinned.')
+
+    def _pages(self, tab):
+        splits = getattr(self.window, '_zen_splits', None)
+        other = splits.partner(tab) if splits is not None else None
+        return (tab,) if other is None else sorted((tab, other), key=self.tabs.indexOf)
+
+    def _file(self, pages, name, neighbor=None, after=False):
         self.changing = True
         try:
             for tab in pages:
@@ -315,9 +365,42 @@ class _Spaces(QObject):
                     self.members[tab] = name
         finally:
             self.changing = False
-        self.regroup(append=pages)
-        self._changed()
-        message.info(f'Filed in “{name}”.' if name is not None else 'Removed from space; still pinned.')
+        return self.regroup(pages, neighbor, after)
+
+    def _live_pin(self, tab):
+        return (tab is not None and not sip.isdeleted(tab) and not tab.pending_removal
+                and tab.data.pinned and self.tabs.indexOf(tab) >= 0)
+
+    def drop_pin(self, tab, path, neighbor=None, after=False):
+        """Drop a native pin or split at a visible, open destination without selecting it."""
+        if (not self._live_pin(tab)
+                or (path is not None and (self.visible_owner.get(path) != path or self.is_folded(path)))
+                or (neighbor is not None and (not self._live_pin(neighbor) or self.name_of(neighbor) != path))):
+            self.preview_folders(())
+            return False
+        pages = self._pages(tab)
+        if neighbor in pages:
+            self.preview_folders(())
+            return False
+        if neighbor is not None:
+            neighbor = self._pages(neighbor)[-1 if after else 0]
+
+        self._remember_place()
+        changed = self.name_of(tab) != path
+        if self.previewed:
+            ancestor = path
+            while ancestor is not None:
+                if self.names[ancestor]:  # Valid open destination: only a preview could have opened it.
+                    self.names[ancestor] = False
+                    changed = True
+                ancestor = self._parents[ancestor]
+            self.previewed = ()
+            self._index_folds()
+            self.bar.update()
+        if self._file(pages, path, neighbor, after) or changed:
+            self._changed()
+            return True
+        return False
 
     def snapshot(self, tabs):
         if not self.names:
@@ -342,6 +425,7 @@ class _Spaces(QObject):
         return list(records.values())
 
     def restore(self, data, tabs):
+        self.previewed = ()
         self.names.clear()
         self._parents.clear()
         self.heading_info.clear()
