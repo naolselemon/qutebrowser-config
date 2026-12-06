@@ -70,16 +70,30 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 ### Spaces and subfolders
 
-Scroll the sidebar to slide folders and regular tabs under the **Spaces** line. Loose pins stay put; when the shelf fills, use its arrows to see more pins.
+- **Reveal the sidebar:** In compact mode, hover at the left window edge. Move back onto the page or click a tab to hide the sidebar. Folding folders or marking tabs keeps it open.
+- **Navigate:** Scroll or drag the edge handle. Click a folder station to jump there, **Spaces** to return to the top, or the offscreen tab’s arrow and title to reveal the current tab. None of these switches pages.
+- **Peek or file:** Hover over a folded folder’s **count** to see its tabs. While dragging a pin, hold over a folded folder to open it temporarily. Drop on the heading to append or at the slot marker to choose a position; <kbd>Esc</kbd> cancels the drag.
 
-| Command | Action |
+| Keys or command | Action |
 | :--- | :--- |
 | `:space-create Work/Docs` | Create `Docs` inside `Work`, including missing parents. Use `:space-create Work` for a top-level folder. |
 | `:space-add Work/Docs` | Move this tab into the folder, pinning it if needed. A split pair moves together. |
-| `:space-toggle Work` | Fold or expand `Work` without switching tabs. Clicking the folder does the same. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>r</kbd> · `:space-rename Work/Docs Guides` | Rename `Docs` to `Guides`, keeping its pins and subfolders. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>m</kbd> · `:space-move Work/Guides Research` | Move `Guides` under `Research`. Use `/` as the destination to move it to the top level. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>f</kbd> · `:space-focus Work/Docs` | Show only this folder, its pins and subfolders. Your current page stays open. |
+| **‹ Spaces** · `:space-unfocus` | Leave Folder Focus and restore the previous folds and scroll position. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>t</kbd> · `:space-mark` | Mark or unmark the current tab. <kbd>Ctrl</kbd>+click a sidebar tab to mark it without switching, or use `:space-mark 4` for window tab 4. Split partners are marked together. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>b</kbd> · `:space-file-picker` · **Pin & file…** | Choose an existing folder for all marked tabs in this window, or file directly with `:space-file Work/Docs`. Unpinned tabs become pins. |
+| **Clear** · `:space-clear` | Remove this window’s marks without filing. |
+| `:space-undo` | Undo this window’s last batch, pin drop, or folder edit. One undo restores the whole batch’s positions and pin states. |
+| Click a folder heading · `:space-toggle Work` | Fold or expand the folder without switching pages. |
 | `:space-list` | List folder paths and pin counts, including subfolders. |
 | `:space-remove` | Move this tab or pair back to the loose pins. It stays pinned. |
 | `:space-delete Work/Docs` | Delete a folder with no subfolders. Its pins move up one level; no tabs close. |
+
+**Completion:** Type part of a folder path; <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> cycle matches. For focus or batch filing, <kbd>Enter</kbd> applies the selected path. For rename, supply a new leaf name; for move, complete a valid destination parent (`/` for the top level). Quote spaced arguments in these two commands, e.g. `:space-rename "Work/Field Notes" "Trip Notes"`.
+
+**Escape order:** <kbd>Esc</kbd> closes an open picker or Glance preview, or leaves insert mode, without clearing marks or leaving Folder Focus. In normal mode, it clears marks first; with no marks, it leaves Folder Focus.
 
 ### Split view
 
