@@ -42,8 +42,16 @@ def exercise():
 
         def action(name):
             button = next(b for b in strip().findChildren(QToolButton) if b.accessibleName() == name)
+
+            def target():
+                point = button.mapTo(win, button.rect().center())
+                return point if win.childAt(point) is button else None
+
             QTest.mouseClick(win.windowHandle(), Qt.MouseButton.LeftButton,
-                             pos=button.mapTo(win, button.rect().center()))
+                             pos=until(target, f'{name} is not clickable'))
+
+        def feedback(text):
+            return any(label.isVisible() and text in label.text() for label in win._messageview.findChildren(QLabel))
 
         def rows():
             model = comp.model()
@@ -99,9 +107,19 @@ def exercise():
         assert spaces.bar._zen_batch.is_marked(reading)
         chord(Qt.Key.Key_T)
         until(lambda: count(0), 'Mark shortcut did not toggle off')
-        mark(right)  # This is the hidden half of a native split, not a painted row number.
-        mark(regular)
         batch = spaces.bar._zen_batch
+        assert batch.anchor is None
+        mark(regular)
+        a, b = sorted(tabs.indexOf(t) + 1 for t in (left, right))
+        for invalid in ('0', f'{a},{tabs.count() + 1}', f'{a},{b}-{a}', f'{a},1-1000000000000', f'{a},oops'):
+            rejects('space-mark ' + invalid)
+            assert count(1) and batch.is_marked(regular) and batch.anchor is regular
+        selection = f'space-mark {a} - {b}, {tabs.indexOf(regular) + 1}'
+        run(selection); run(selection)
+        assert count(3) and batch.anchor is regular, 'Ranges must add marks without toggling or moving the anchor'
+        mark(right)  # Toggle off a marked split by its hidden native half.
+        assert count(1) and batch.anchor is right
+        mark(right)
         until(lambda: count(3), 'Split pair or regular tab not counted')
         assert all(batch.is_marked(t) for t in (left, right, regular)) and not batch.is_marked(reading)
         assert not strip().geometry().intersects(bar.geometry()), 'Strip blocks rail gestures'
@@ -109,7 +127,8 @@ def exercise():
         if capture := os.environ.get('QUTE_TEST_CAPTURE'):
             area = QRect(bar.mapTo(win, QPoint()), bar.size()).united(QRect(strip().mapTo(win, QPoint()), strip().size()))
             lowest = max(bar._zen_rail_rect(tabs.indexOf(t)).bottom() for t in (left, regular, reading))
-            area.setBottom(bar.mapTo(win, QPoint(0, lowest + 18)).y())
+            area.setBottom(max(bar.mapTo(win, QPoint(0, lowest + 18)).y(),
+                               strip().mapTo(win, strip().rect().bottomRight()).y()))
             assert win.grab(area.adjusted(0, 0, 12, 0)).save(capture)
 
         action('Pin & file…')
@@ -130,11 +149,56 @@ def exercise():
         assert list(browser.widgets()) == order and spaces.snapshot(order) == before and not regular.data.pinned
         assert tabs.currentWidget() is reading and js(reading, '[document.querySelector("#draft").value, scrollY]') == ['fieldwork', 640]
 
+        def restored():
+            assert list(browser.widgets()) == order and before == spaces.snapshot(order)
+            assert left.data.pinned and right.data.pinned and not regular.data.pinned
+            assert win._zen_splits.partner(left) is right and tabs.currentWidget() is reading
+
+        for name, command, shortcut, stay_pinned, none_eligible in (
+                ('Remove from Space', 'space-unfile', Qt.Key.Key_L, True, 'No marked tabs are in a space'),
+                ('Unpin', 'space-unpin', Qt.Key.Key_U, False, 'No marked tabs are pinned')):
+            mark(right); mark(regular)
+            if stay_pinned:
+                win.resize(505, 550)
+                def compact():
+                    s = strip()
+                    buttons = s.findChildren(QToolButton)
+                    return (len({b.y() for b in buttons}) == len(buttons)
+                            and all(b.isVisible() and s.rect().contains(b.geometry()) for b in buttons)
+                            and tabs.rect().contains(s.geometry()) and not s.geometry().intersects(bar.geometry()))
+                until(compact, 'Compact strip hides controls or covers the rail')
+            reading.setFocus()
+            page_focus = QApplication.focusWidget()
+            action(name)
+            until(lambda: count(0) and feedback('2 tabs'), 'Action did not display a receipt for the two eligible tabs')
+            assert QApplication.focusWidget() is page_focus and tabs.currentWidget() is reading
+            assert all(t.data.pinned == stay_pinned and spaces.name_of(t) is None for t in (left, right))
+            assert not regular.data.pinned and win._zen_splits.partner(left) is right
+            win.resize(960, 550)
+            assert 'No tabs marked' in rejects(command)
+            chord(shortcut)
+            until(lambda: feedback('No tabs marked'), 'Empty keyboard action gave no guidance')
+            mark(regular)
+            chord(shortcut)
+            until(lambda: feedback(none_eligible), 'Ineligible mark received no feedback')
+            assert count(1) and batch.is_marked(regular)
+            run('space-undo')  # Neither empty nor ineligible actions can replace the prior receipt.
+            restored()
+            mark(right)  # The previously ineligible mark can participate in another action.
+            chord(shortcut)
+            until(lambda: count(0), 'Shortcut did not apply the marked action')
+            assert all(t.data.pinned == stay_pinned and spaces.name_of(t) is None for t in (left, right))
+            run('space-undo')
+            restored()
+        assert js(reading, '[document.querySelector("#draft").value, scrollY]') == ['fieldwork', 640]
+
         mark(regular); action('Clear marked tabs')
         assert count(0) and not regular.data.pinned and tabs.currentWidget() is reading
         mark(regular); run('space-focus ' + source)
         assert count(0), 'Selection crossed a scope boundary'
         rejects(f'space-mark {tabs.indexOf(regular) + 1}'); rejects('space-mark')
+        rejects(f'space-mark {tabs.indexOf(left) + 1},{tabs.indexOf(regular) + 1}')
+        assert count(0), 'A partially in-scope list marked only its valid prefix'
         mark(left)
         run('set hints.auto_follow always'); run('glance')
         until(lambda: win._zen_glance.page is not None, 'Native link Glance did not open')
@@ -165,6 +229,8 @@ def exercise():
         run('open --private about:blank')
         private = until(lambda: next((w for w in objreg.window_registry.values() if w.is_private), None), 'Private window missing')
         prun = CommandRunner(private.win_id).run
+        for command in ('space-unfile', 'space-unpin'):
+            assert 'No tabs marked' in rejects(command, prun) and count(1) and batch.is_marked(regular)
         prun('space-create Private only'); prun('space-mark'); prun('space-file-picker')
         until(lambda: private.status.cmd.hasFocus() and private._completion.isVisible(), 'Private picker not shown')
         private_model = private._completion.model()
@@ -173,14 +239,17 @@ def exercise():
         key(Qt.Key.Key_Escape, private); key(Qt.Key.Key_Escape, private)
         until(lambda: count(0, private), 'Private selection was not cleared')
         assert count(1) and batch.is_marked(regular) and not regular.data.pinned
+        private_id = private.win_id
         private.close(); win.activateWindow()
-        until(win.isActiveWindow, 'Original window was not reactivated')
+        # Qt reactivates the first window before objreg's zero-timer removes the closed one.
+        until(lambda: win.isActiveWindow() and private_id not in objreg.window_registry,
+              'Private window did not finish closing before config reload')
         run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
         assert count(0) and 'space-mark' in rejects('space-file-picker'), 'Marks outlived re-source'
         run('bind <Escape> space-toggle ' + source)
         key(Qt.Key.Key_Escape)
         until(lambda: win._zen_spaces.names[source], 'A stale Escape listener survived reload')
-        report.write_text('Native mark shortcuts and indices, centered picker, clear, split lifecycle, focus, privacy and reload passed.\nPASS\n')
+        report.write_text('Native mark ranges, filing/removal buttons and chords, compact layout, Undo, scope, split lifecycle, focus and reload passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:

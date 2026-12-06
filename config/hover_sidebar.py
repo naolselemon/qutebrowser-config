@@ -292,8 +292,8 @@ class _HoverSidebar(QObject):
                     self.glide.pause()  # Don't move a tab out from under a press or drag.
                 # A batch mark on the current page is not a selection. Keep
                 # lending the sidebar to the pointer for the next mark.
-                self.target = (None if event.modifiers() == Qt.KeyboardModifier.ControlModifier
-                               else self._tab_at(event.position().toPoint()))
+                marking = event.modifiers() in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier)
+                self.target = None if marking else self._tab_at(event.position().toPoint())
         elif self.press is not None:
             self._pointer(point, event.buttons())
             if self.target is not None and self._tab_at(event.position().toPoint()) is self.target:
