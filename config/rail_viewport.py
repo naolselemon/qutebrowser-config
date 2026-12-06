@@ -1,10 +1,13 @@
 """Scroll the painted rail, not QTabBar's selection or its native layout."""
 
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from html import escape
 from math import exp
+from weakref import ref
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
+from qutebrowser.qt import sip
 from qutebrowser.qt.core import (
     QElapsedTimer, QEvent, QObject, QRectF, QSignalBlocker, QTimer, Qt, QVariantAnimation,
 )
@@ -20,6 +23,21 @@ _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER =
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
 _TITLE_END = _SPACES_HEADER - 5  # Leave a paper gutter before the first scrolling heading.
 _PAGER_HEIGHT = 22
+
+
+@dataclass
+class _RailBookmark:
+    position: float
+    loose_start: int
+    follow: bool
+    anchor: tuple | None  # Just one painted row/heading and its gap to the seam.
+    folder: str | None  # If that tab disappears, return to the containing folder.
+
+    def rekey(self, renamed):
+        if self.anchor and isinstance(self.anchor[0], str):
+            path, gap = self.anchor
+            self.anchor = renamed.get(path, path), gap
+        self.folder = renamed.get(self.folder, self.folder)
 
 
 class _PinPager(QWidget):
@@ -248,6 +266,7 @@ class _RailViewport(QObject):
         self._compass = self._direction = None
         self._active_band = self._active_page = self._active_folder = None
         self._folder_anchor = None
+        self._full_rail = None
         self._follow_current = True  # Explicit scrolling/paging wins until selection changes.
         self._target = self._position = 0.0
         self._clock = QElapsedTimer()
@@ -297,8 +316,40 @@ class _RailViewport(QObject):
         return (first < stop and spaces.paint_rows[first][0][0] <= index <= spaces.paint_rows[stop - 1][0][-1]
                 and index in spaces.grid)
 
+    def begin_folder_focus(self):
+        """Bookmark the full rail before projection, never the previous focus."""
+        if self._full_rail is None:
+            anchor = self.bar._zen_first_body_item() if self.bar.vertical and self.offset else None
+            folder = None
+            if anchor and not isinstance(anchor[0], str):
+                tab, gap = anchor
+                folder = self.bar._zen_spaces.members.get(tab)
+                anchor = ref(tab), gap  # A closed page need not live for the duration of focus.
+            self._full_rail = _RailBookmark(self._position, self._start, self._follow_current, anchor, folder)
+        self._folder_anchor = None
+        self._follow_current = False
+        self._start = 0
+        self._jump(0)
+
+    def end_folder_focus(self):
+        """Called after full-rail geometry has been rebuilt, without selecting a tab."""
+        mark, self._full_rail = self._full_rail, None
+        if mark is None:
+            return
+        self._follow_current = mark.follow
+        if self._capacity:
+            self._start = min(mark.loose_start, self._rows - 1) // self._capacity * self._capacity
+        self._jump(mark.position)
+        if mark.anchor is not None and self.bar.vertical and self.bar._zen_spaces.visible_indices:
+            self._restore_folder_place(mark.anchor, mark.folder)
+        self._place_pager()
+        self._sync_compass(force=True)
+        self.bar.update()
+
     def remember_folder_place(self, renamed=None):
         # Folder edits alone take a snapshot. No bookkeeping on wheel or paint.
+        if self._full_rail is not None and renamed is not None:
+            self._full_rail.rekey(renamed)
         if self.bar.vertical and self.offset:
             self._folder_anchor = self.bar._zen_first_body_item()
             if renamed is not None and self._folder_anchor is not None:
@@ -352,6 +403,9 @@ class _RailViewport(QObject):
             rank = len(spaces.heading_slots) + len(rows) - spaces.loose_rows - len(entries)
             end = start + len(entries) * _FOLDER_HEADER
             if y >= end:
+                if getattr(spaces, 'focus_root', None) is not None:
+                    # Even an ordinary padding host is not an ordinary row here.
+                    return end, float('inf'), rank + len(entries), False, ''
                 visible = spaces.visible_indices
                 first = bisect_left(visible, spaces.pin_total)
                 stop = len(visible)
@@ -416,24 +470,27 @@ class _RailViewport(QObject):
         self._follow_current = False
         self._glide_to(self._heading_top(path) - self._boundary if path else 0)
 
-    def _restore_folder_place(self, anchor):
+    def _restore_folder_place(self, anchor, fallback=None):
         item, gap = anchor
         bar = self.bar
         spaces = bar._zen_spaces
         if not isinstance(item, str):
-            index = spaces.tabs.indexOf(item)
-            if index < spaces.loose_total or not bar.isTabVisible(index):
-                return  # A pin moved into the stationary shelf.
-            if index not in spaces.folded_rows:
-                top = bar._zen_rail_rect(index).top()
-                self._shift_scroll(top - self._boundary - gap)
-                return
-            item = spaces.members[item]
-            gap = max(0, gap)
-        owner = spaces.visible_owner.get(item)
-        if owner is None:  # A deleted subfolder can still land on its parent.
-            owner = spaces.visible_owner.get(item.rpartition('/')[0])
-        if owner is not None:
+            if isinstance(item, ref):
+                item = item()
+            index = -1 if item is None or sip.isdeleted(item) else spaces.tabs.indexOf(item)
+            if (index >= spaces.loose_total and bar.isTabVisible(index)
+                    and not (getattr(spaces, 'focus_root', None) is not None and spaces.outside_focus(index))):
+                if index not in spaces.folded_rows:
+                    top = bar._zen_rail_rect(index).top()
+                    self._shift_scroll(top - self._boundary - gap)
+                    return
+                fallback = spaces.members[item]
+            item, gap = fallback, max(0, gap)
+        path = item
+        while path and path not in spaces.visible_owner:
+            path = path.rpartition('/')[0]
+        owner = spaces.visible_owner.get(path)
+        if owner in spaces.heading_slots:
             top = self._heading_top(owner) - self.offset
             self._shift_scroll(top - self._boundary - (gap if owner == item else max(0, gap)))
 
@@ -467,6 +524,8 @@ class _RailViewport(QObject):
         # Headings can borrow the first normal band's top or the last loose
         # band's bottom. Neither band's entire height belongs to the fixed area.
         end = self.band(visible[-1]).bottom() + 1
+        old_boundary, old_limit = self._boundary, self._limit
+        old_band, old_page = self._active_band, self._active_page
         folders = bool(spaces.names)
         if spaces.before:
             cabinet = self.band(spaces.header_anchors[0]).top()
@@ -496,7 +555,7 @@ class _RailViewport(QObject):
         self._index_strips(spaces)
         if not folders:
             self._tail = fixed
-        elif spaces.pin_total:
+        elif getattr(spaces, 'shelf_has_pins', spaces.pin_total):
             self._tail = self.heading_strip_top(None, self.band(spaces.last))
         else:
             self._tail = cabinet + _SPACES_HEADER + _FOLDER_HEADER * len(spaces.before[spaces.first])
@@ -506,7 +565,10 @@ class _RailViewport(QObject):
             self._restore_folder_place(anchor)
         if self._target > self._limit or self.offset > self._limit:
             self._jump(min(self._target, self._limit))
-        if self._follow_current:
+        # A queued duplicate layout must not pull a restored bookmark to a
+        # tab selected while focused. Follow future selections and reflows.
+        if self._follow_current and (old_band != self._active_band or old_page != self._active_page
+                                     or old_boundary != self._boundary or old_limit != self._limit):
             self._reveal()
         self._place_pager()
         body = height - self._boundary
@@ -557,7 +619,8 @@ class _RailViewport(QObject):
         bar = self.bar
         index = bar.currentIndex()
         spaces = bar._zen_spaces
-        if not 0 <= index < bar.count() or not bar.isTabVisible(index):
+        if (not 0 <= index < bar.count() or not bar.isTabVisible(index)
+                or (getattr(spaces, 'focus_root', None) is not None and spaces.outside_focus(index))):
             return
         if index < spaces.loose_total:
             if self._capacity and self._capacity < self._rows and index in spaces.grid:
