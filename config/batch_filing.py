@@ -1,4 +1,6 @@
 """Mark native tabs in one window; only a nonempty selection installs UI or key handling."""
+import re
+
 from qutebrowser.api import cmdutils
 from qutebrowser.commands.runners import CommandRunner
 from qutebrowser.keyinput import modeman
@@ -10,7 +12,7 @@ from qutebrowser.qt.widgets import QBoxLayout, QFrame, QLabel, QTabWidget, QTool
 from qutebrowser.utils import message, objreg, usertypes
 
 
-_EMPTY = 'No tabs marked. Ctrl-click a tab or use :space-mark [index].'
+_EMPTY = 'No tabs marked. Ctrl-click a tab or use :space-mark (for example, :space-mark 2-5,8).'
 
 
 class _Strip(QFrame):
@@ -23,33 +25,30 @@ class _Strip(QFrame):
         self.setObjectName('zen-batch-strip')
         self.setAccessibleName('Batch filing')
         self.count = QLabel(self)
-        self.file = self._button('Pin && file…', 'Pin & file…', 'Choose a folder (,fb)')
-        self.file.setObjectName('zen-batch-file')
-        self.file.clicked.connect(self._choose)
-        self.clear_button = self._button('Clear', 'Clear marked tabs', 'Clear marked tabs (Esc)')
-        self.clear_button.clicked.connect(batch.clear)
         self.row = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         self.row.setContentsMargins(9, 4, 4, 4)
         self.row.setSpacing(4)
-        for widget in (self.count, self.file, self.clear_button):
-            self.row.addWidget(widget)
+        self.row.addWidget(self.count)
+        self._button('Pin && file…', 'Pin & file…', 'Choose a folder (,fb)', 'space-file-picker').setObjectName('zen-batch-file')
+        self._button('Remove from Space', 'Remove from Space', 'Move folder pins to the loose shelf (,fl)', 'space-unfile')
+        self._button('Unpin', 'Unpin', 'Move marked pins to ordinary tabs (,fu)', 'space-unpin')
+        self._button('Clear', 'Clear marked tabs', 'Clear marked tabs (Esc)', 'space-clear')
         self.refresh_theme()
 
-    def _button(self, label, name, tip):
+    def _button(self, label, name, tip, command):
         button = QToolButton(self)
         button.setText(label)
         button.setAccessibleName(name)
         button.setToolTip(tip)
         button.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # Mouse gestures don't redirect keyboard input.
+        button.clicked.connect(lambda: CommandRunner(self.spaces.window.win_id).run_safely(command))
+        self.row.addWidget(button)
         return button
-
-    def _choose(self):
-        CommandRunner(self.spaces.window.win_id).run_safely('space-file-picker')
 
     def retire(self):
         objects.qapp.removeEventFilter(self)
-        self.file.clicked.disconnect(self._choose)
-        self.clear_button.clicked.disconnect(self.batch.clear)
+        for button in self.findChildren(QToolButton):
+            button.clicked.disconnect()
         self.hide()
         self.deleteLater()
 
@@ -90,14 +89,16 @@ class _Strip(QFrame):
             else:
                 area.setBottom(bar.geometry().top() - 1)
         margin = 10
-        width = (self.count.sizeHint().width() + self.file.sizeHint().width()
-                 + self.clear_button.sizeHint().width() + self.row.spacing() * 2 + 15)
-        compact = width > area.width() - margin * 2
-        self.row.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
+        margins = self.row.contentsMargins()
+        width = (sum(self.row.itemAt(i).sizeHint().width() for i in range(self.row.count()))
+                 + self.row.spacing() * (self.row.count() - 1) + margins.left() + margins.right() + 2 * self.frameWidth())
+        self.row.setDirection(QBoxLayout.Direction.TopToBottom if width > area.width() - margin * 2
+                              else QBoxLayout.Direction.LeftToRight)
         self.adjustSize()
         x = (area.right() - self.width() + 1 - margin if side == QTabWidget.TabPosition.East
              else area.left() + margin)
-        self.move(x, area.top() + margin)
+        # Keep the controls clear of Undo and guidance at the top of the page.
+        self.move(x, max(area.top(), area.bottom() + 1 - self.height() - margin))
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -121,6 +122,7 @@ class _Batch(QObject):
     def __init__(self, spaces):
         super().__init__(spaces)
         self._marks = {}  # Tab -> the mate (or None) the user actually chose.
+        self._anchor = None  # Last single selection, which can have been toggled off.
         self.strip = None
 
     def is_marked(self, tab):
@@ -131,6 +133,12 @@ class _Batch(QObject):
             return False
         spaces = self.parent()
         return (index := spaces.tabs.indexOf(tab)) >= 0 and not spaces.outside_focus(index)
+
+    @property
+    def anchor(self):
+        if self._anchor is not None and not self._eligible(self._anchor):
+            self._anchor = None
+        return self._anchor
 
     def _changed(self):
         spaces = self.parent()
@@ -143,27 +151,50 @@ class _Batch(QObject):
             else:
                 self.strip.set_count(len(self._marks))
         elif self.strip is not None:
+            self._anchor = None
             self.strip.retire()
             self.strip = None
         spaces.bar.update()
 
-    def toggle(self, tab):
-        spaces = self.parent()
+    def _mate(self, tab):
         if not self._eligible(tab):
             raise cmdutils.CommandError('Choose a live tab in this window’s current folder view.')
-        splits = getattr(spaces.window, '_zen_splits', None)
+        splits = getattr(self.parent().window, '_zen_splits', None)
         other = splits.partner(tab) if splits is not None else None
         if other is not None and not self._eligible(other):
             raise cmdutils.CommandError('This split is not available in the current folder view.')
+        return other
+
+    def _add(self, tab, other):
+        self._marks[tab] = other
+        tab.shutting_down.connect(self._closing)
+
+    def toggle(self, tab):
+        other = self._mate(tab)
+        self._anchor = tab
         if tab in self._marks:
             self._remove_group(tab)
         else:
-            self._marks[tab] = other
-            tab.shutting_down.connect(self._closing)
+            self._add(tab, other)
             if other is not None:
-                self._marks[other] = tab
-                other.shutting_down.connect(self._closing)
+                self._add(other, tab)
         self._changed()
+
+    def mark_many(self, tabs):
+        # Validate the whole request (including any late parser error) before
+        # installing a single signal handler or changing the visible marks.
+        pending = {}
+        for tab in tabs:
+            if tab not in pending:
+                other = self._mate(tab)
+                if tab not in self._marks:
+                    pending[tab] = other
+                    if other is not None:
+                        pending[other] = tab
+        if pending:
+            for tab, other in pending.items():
+                self._add(tab, other)
+            self._changed()
 
     def _remove(self, tab):
         del self._marks[tab]
@@ -183,6 +214,8 @@ class _Batch(QObject):
     def sync(self):
         if not self._marks:
             return
+        if self._anchor is not None and not self._eligible(self._anchor):
+            self._anchor = None
         splits = getattr(self.parent().window, '_zen_splits', None)
         # A changed split is no longer the item that was marked. Drop that
         # whole mark rather than implicitly selecting a new partner at filing.
@@ -208,7 +241,6 @@ class _Batch(QObject):
             raise cmdutils.CommandError(_EMPTY)
 
     def file_in(self, name):
-        self.require_marks()
         spaces = self.parent()
         if not hasattr(spaces, 'file_batch'):
             raise cmdutils.CommandError('Reload the folder configuration with :config-source to file marked tabs.')
@@ -216,6 +248,12 @@ class _Batch(QObject):
             spaces.window._messageview.show_message(message.MessageInfo(
                 usertypes.MessageLevel.info, 'The marked tabs are already in this folder.'))
         self.clear()
+
+    def move_pins(self, move, no_change):
+        if move(self._marks):
+            self.clear()
+        else:
+            self.parent().window._messageview.show_message(message.MessageInfo(usertypes.MessageLevel.info, no_change))
 
     def dispose(self):
         self.clear()
@@ -235,6 +273,14 @@ def _at(win_id):
     return objreg.window_registry[win_id]._zen_spaces
 
 
+def _marked_batch(spaces):
+    batch = getattr(spaces, '_zen_batch', None)
+    if batch is None:
+        raise cmdutils.CommandError(_EMPTY)
+    batch.require_marks()
+    return batch
+
+
 def _folder_names(*, info):
     from qutebrowser.completion.models import completionmodel, listcategory
     model = completionmodel.CompletionModel()
@@ -242,18 +288,39 @@ def _folder_names(*, info):
     return model
 
 
-for _name in ('space-mark', 'space-clear', 'space-file', 'space-file-picker'):
+for _name in ('space-mark', 'space-clear', 'space-file', 'space-file-picker', 'space-unfile', 'space-unpin'):
     objects.commands.pop(_name, None)
 
 
-@cmdutils.register()
+def _indices(text, count):
+    for part in text.split(','):
+        match = re.fullmatch(r'([0-9]+)(?:\s*-\s*([0-9]+))?', part.strip())
+        if not match:
+            raise cmdutils.CommandError('Use tab numbers or inclusive ranges, for example :space-mark 2-5,8.')
+        try:
+            first = int(match[1])
+            last = first if match[2] is None else int(match[2])
+        except ValueError:  # Python limits the number of digits converted at once.
+            raise cmdutils.CommandError(f'Tab numbers must be between 1 and {count}.') from None
+        if not 1 <= first <= last <= count:
+            raise cmdutils.CommandError(f'Choose an ascending range of tab numbers between 1 and {count}.')
+        yield from range(first - 1, last)
+
+
+@cmdutils.register(maxsplit=0)
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
-def space_mark(win_id, index: int = None):
-    """Toggle a mark on this tab or on a native 1-based tab number; mark a split together."""
+def space_mark(win_id, index: str = None):
+    """Toggle one native tab (default: current), or add a list/range such as 2-5,8."""
     spaces = _at(win_id)
-    if index is not None and not 1 <= index <= spaces.tabs.count():
-        raise cmdutils.CommandError(f'No tab #{index} in this window.')
-    _batch_for(spaces).toggle(spaces.tabs.currentWidget() if index is None else spaces.tabs.widget(index - 1))
+    batch = _batch_for(spaces)
+    if index is None:
+        batch.toggle(spaces.tabs.currentWidget())
+    else:
+        selected = (spaces.tabs.widget(i) for i in _indices(index, spaces.tabs.count()))
+        if ',' in index or '-' in index:
+            batch.mark_many(selected)
+        else:
+            batch.toggle(next(selected))
 
 
 @cmdutils.register()
@@ -270,10 +337,7 @@ def space_clear(win_id):
 @cmdutils.argument('path', completion=_folder_names)
 def space_file(win_id, path: str):
     """Pin and file this window's marked tabs in an existing folder path."""
-    batch = getattr(_at(win_id), '_zen_batch', None)
-    if batch is None:
-        raise cmdutils.CommandError(_EMPTY)
-    batch.file_in(path)
+    _marked_batch(_at(win_id)).file_in(path)
 
 
 @cmdutils.register()
@@ -281,13 +345,26 @@ def space_file(win_id, path: str):
 def space_file_picker(win_id):
     """Choose a destination folder for the marked tabs in this window."""
     spaces = _at(win_id)
-    batch = getattr(spaces, '_zen_batch', None)
-    if batch is None:
-        raise cmdutils.CommandError(_EMPTY)
-    batch.require_marks()
+    _marked_batch(spaces)
     if not spaces.names:
         raise cmdutils.CommandError('No folders in this window. Create one with :space-create PATH first.')
     spaces.window.status.cmd.cmd_set_text(':space-file ')
+
+
+@cmdutils.register()
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+def space_unfile(win_id):
+    """Remove marked folder pins from their spaces, keeping them on the loose shelf."""
+    spaces = _at(win_id)
+    _marked_batch(spaces).move_pins(spaces.unfile_batch, 'No marked tabs are in a space. Marks kept.')
+
+
+@cmdutils.register()
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+def space_unpin(win_id):
+    """Unpin marked tabs in this window without closing them."""
+    spaces = _at(win_id)
+    _marked_batch(spaces).move_pins(spaces.unpin_batch, 'No marked tabs are pinned. Marks kept.')
 
 
 def _retheme(window):

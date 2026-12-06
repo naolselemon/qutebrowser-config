@@ -140,7 +140,33 @@ def exercise():
         assert spaces.snapshot(original) == saved and win._zen_splits.partner(left) is right
         assert tabs.currentWidget() is reading and not active_changes
         assert js(reading, 'document.querySelector("textarea").value') == 'Keep the pencil marks.'
-        report.write_text('Native Ctrl-click, cancelled drag, painted checks, spaced folder, mixed batch, live split, form and one-click Undo passed.\nPASS\n')
+        def extend(tab):
+            QTest.mouseClick(handle, button, Qt.KeyboardModifier.ShiftModifier, point(tab))
+
+        extend(ordinary)  # With no anchor, start at the reading tab.
+        assert {t for t in original if marked(t)} == {reading, ordinary}
+        run('space-clear')
+        run('space-toggle Shelf')
+        mark(loose)
+        for _ in range(2):
+            extend(ordinary)
+            assert {t for t in original if marked(t)} == {loose, reading, ordinary}  # Skip the folded pin.
+        run('space-unpin')
+        assert not loose.data.pinned and filed.data.pinned and spaces.name_of(filed) == 'Shelf'
+        assert not any(marked(t) for t in original)
+        run('space-undo')
+        assert list(browser.widgets()) == original and loose.data.pinned and spaces.is_folded('Shelf')
+
+        run('space-toggle Shelf')
+        mark(representative)
+        extend(filed)  # Reverse range: include the hidden mate of a visible split, but not the loose shelf.
+        assert {t for t in original if marked(t)} == {filed, reading, ordinary, left, right}
+        run('space-unfile')
+        assert filed.data.pinned and spaces.name_of(filed) is None and not ordinary.data.pinned
+        run('space-undo')
+        assert list(browser.widgets()) == original and spaces.snapshot(original) == saved
+        assert not active_changes and js(reading, 'document.querySelector("textarea").value') == 'Keep the pencil marks.'
+        report.write_text('Native click and range marks, folded rows, reverse split range, batch unfile/unpin and Undo passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:

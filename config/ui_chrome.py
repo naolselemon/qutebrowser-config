@@ -12,7 +12,7 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
-from qutebrowser.api import config as qconfig
+from qutebrowser.api import cmdutils, config as qconfig
 from qutebrowser.config import config as runtime_config
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt import sip
@@ -26,7 +26,7 @@ from qutebrowser.qt.gui import (
     QTextLayout, QTextOption,
 )
 from qutebrowser.qt.widgets import QStyle, QStyleOptionTab, QTabBar, QTabWidget, QToolButton, QToolTip, QWidget
-from qutebrowser.utils import objreg
+from qutebrowser.utils import message, objreg
 
 
 _VERTICAL_TAB_SHAPES = (
@@ -423,6 +423,25 @@ def _rail_index(bar, pos):
         if _rail_row(bar, index).contains(pos):
             return index
     return -1
+
+
+def _mark_rail_range(bar, batch, end):
+    """Add exposed folder rows, not the hidden contents behind their headings."""
+    spaces = bar._zen_spaces
+    tabs = spaces.tabs
+    for tab in (batch.anchor, tabs.currentWidget()):
+        if tab is not None and not sip.isdeleted(tab):
+            start = tabs.indexOf(tab)
+            if not _rail_row(bar, start).isEmpty():
+                break
+    else:
+        start = end
+    lo, hi = sorted((start, end))
+    indices = spaces.visible_indices
+    view = _viewport(bar)
+    batch.mark_many(tabs.widget(i) for n in range(bisect_left(indices, lo), bisect_right(indices, hi))
+                    if (i := indices[n]) not in spaces.folded_rows and not spaces.outside_focus(i)
+                    and (i >= spaces.loose_total or view is None or view.loose_visible(i)))
 
 
 _PLATFORM_MARKS = {path.stem: path for path in Path(__file__).with_name('tab-logos').glob('*.png')}
@@ -1553,11 +1572,12 @@ class _RailDropGuide(QWidget):
                 spaces._layout_timer.stop()
                 spaces.regroup()
             index = _rail_index(bar, pos)
-            if (event.button() == Qt.MouseButton.LeftButton and event.modifiers() == Qt.KeyboardModifier.ControlModifier
-                    and spaces is not None and hasattr(MainWindow, '_zen_batch_for')):
+            if (event.button() == Qt.MouseButton.LeftButton and spaces is not None
+                    and event.modifiers() in (Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier)
+                    and hasattr(MainWindow, '_zen_batch_for')):
                 self._blocked_press = True
                 if index >= 0 and kind == QEvent.Type.MouseButtonPress:
-                    self._mark_press = self._tabs.widget(index)
+                    self._mark_press = self._tabs.widget(index), event.modifiers()
                     self._press_position = pos
                 return True  # Mark on a matching release, never hand this gesture to QTabBar.
             if index < 0:
@@ -1625,13 +1645,20 @@ class _RailDropGuide(QWidget):
             return True
         elif kind == QEvent.Type.MouseButtonRelease and getattr(self, '_blocked_press', False):
             name = self._pressed_folder
-            marked = self._mark_press
+            marked, modifier = self._mark_press or (None, None)
             self._clear()
             pos = event.position().toPoint()
             if (marked is not None and not sip.isdeleted(marked) and event.button() == Qt.MouseButton.LeftButton
                     and (pos - self._press_position).manhattanLength() < QGuiApplication.styleHints().startDragDistance()
                     and (index := _rail_index(bar, pos)) >= 0 and self._tabs.widget(index) is marked):
-                MainWindow._zen_batch_for(bar._zen_spaces).toggle(marked)
+                batch = MainWindow._zen_batch_for(bar._zen_spaces)
+                try:
+                    if modifier == Qt.KeyboardModifier.ShiftModifier:
+                        _mark_rail_range(bar, batch, index)
+                    else:
+                        batch.toggle(marked)
+                except cmdutils.CommandError as exc:
+                    message.error(str(exc))
             elif (name is not None and event.button() == Qt.MouseButton.LeftButton
                     and name != getattr(bar._zen_spaces, 'focus_root', None)
                     and _folder_at(bar, event.position().toPoint()) == name):

@@ -83,7 +83,10 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>f</kbd> · `:space-focus Work/Docs` | Show only this folder, its pins and subfolders. Your current page stays open. |
 | **‹ Spaces** · `:space-unfocus` | Leave Folder Focus and restore the previous folds and scroll position. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>t</kbd> · `:space-mark` | Mark or unmark the current tab. <kbd>Ctrl</kbd>+click a sidebar tab to mark it without switching, or use `:space-mark 4` for window tab 4. Split partners are marked together. |
+| <kbd>Shift</kbd>+click · `:space-mark 2-5,8` | Add a range without switching pages. Ctrl-click the first tab, then Shift-click the last; folded contents are skipped. The command adds the numbered tabs directly. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>b</kbd> · `:space-file-picker` · **Pin & file…** | Choose an existing folder for all marked tabs in this window, or file directly with `:space-file Work/Docs`. Unpinned tabs become pins. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>l</kbd> · `:space-unfile` · **Remove from Space** | Move marked folder tabs to the end of the loose pins. Loose pins and ordinary tabs stay put. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>u</kbd> · `:space-unpin` · **Unpin** | Move marked pins, including folder tabs, to the start of the ordinary tabs. Nothing closes; split partners stay together. |
 | **Clear** · `:space-clear` | Remove this window’s marks without filing. |
 | `:space-undo` | Undo this window’s last batch, pin drop, or folder edit. One undo restores the whole batch’s positions and pin states. |
 | Click a folder heading · `:space-toggle Work` | Fold or expand the folder without switching pages. |

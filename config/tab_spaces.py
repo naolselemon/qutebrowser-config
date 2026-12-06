@@ -32,7 +32,7 @@ class _BatchRun:
 
 @dataclass
 class _Batch:
-    destination: str
+    destination: object  # Folder path, None (loose pins), or _ORDINARY.
     pages: dict  # Moved tab -> its split partner or None, in native order.
     runs: list   # Only the inverse slots; never retain an old tab list or folder tree.
 
@@ -374,9 +374,9 @@ class _Spaces(QObject):
         return self.members.get(tab) if tab.data.pinned else None
 
     def pin_changed(self, tab):
+        if isinstance(self._filing, (_Filing, _Batch)) and tab in self._filing.pages:
+            self._clear_filing()
         if not tab.data.pinned:
-            if isinstance(self._filing, (_Filing, _Batch)) and tab in self._filing.pages:
-                self._clear_filing()
             self.members.pop(tab, None)
         if not self.changing:
             self._layout_timer.start(0)
@@ -559,7 +559,17 @@ class _Spaces(QObject):
 
     def file_batch(self, tabs, path):
         """Append marked tabs to an existing folder, in native (not click) order."""
-        path = self._name(path)
+        return self._move_batch(tabs, self._name(path))
+
+    def unfile_batch(self, tabs):
+        """Append marked folder pins to the loose shelf, leaving other tabs alone."""
+        return self._move_batch(tabs, None)
+
+    def unpin_batch(self, tabs):
+        """Prepend marked pins to the ordinary tabs, leaving ordinary tabs alone."""
+        return self._move_batch(tabs, _ORDINARY)
+
+    def _move_batch(self, tabs, destination):
         splits = getattr(self.window, '_zen_splits', None)
         requested = {}
         for tab in tabs:
@@ -571,13 +581,16 @@ class _Spaces(QObject):
         if not requested:
             raise cmdutils.CommandError('Mark at least one tab first.')
 
-        through = {None}
-        for name in self.names:
-            through.add(name)
-            if name == path:
-                break
-        before = None  # First surviving page after the destination group.
-        filing = _Batch(path, {}, [])
+        # Loose pins always precede the insertion gap. For ordinary tabs every
+        # folder does too; otherwise only folders through the destination do.
+        through = self.names if destination is _ORDINARY else set()
+        if isinstance(destination, str):
+            for name in self.names:
+                through.add(name)
+                if name == destination:
+                    break
+        before = None
+        filing = _Batch(destination, {}, [])
         previous, pending = {}, {}
         counts = defaultdict(int)
         for i in range(self.tabs.count()):
@@ -594,7 +607,7 @@ class _Spaces(QObject):
                     if (self.tabs.widget(i + (1 if tab is left else -1)) is not mate
                             or self._group(mate) != origin):
                         raise cmdutils.CommandError('The marked split has changed.')
-                if origin != path:
+                if origin != destination and not (destination is None and origin is _ORDINARY):
                     filing.pages[tab] = mate
                     run = pending.get(origin)
                     if run is None:
@@ -604,7 +617,7 @@ class _Spaces(QObject):
                         filing.runs.append(run)
                     run.pages.append(tab)
                     continue
-            if before is None and origin not in through:
+            if before is None and origin is not None and origin not in through:
                 before = tab
             if (run := pending.pop(origin, None)) is not None:
                 run.following = ref(tab)
@@ -613,24 +626,38 @@ class _Spaces(QObject):
         if requested or self.browser.is_shutting_down:
             raise cmdutils.CommandError('A marked tab no longer belongs to this window.')
         if not filing.pages:
-            return False  # Already-filed pins keep their slots and the older Undo.
+            return False  # Ineligible marks keep their slots and the older Undo.
 
         self._remember_place()
         self._clear_filing()
         self.changing = True  # No single-pin placement or split separation mid-transaction.
         try:
             for tab in filing.pages:
-                if not tab.data.pinned:
-                    tab.set_pinned(True)
-                self.members[tab] = path
+                self._set_group(tab, destination)
             self._move_before(filing.pages, before)
         finally:
             self.changing = False
         self.refresh_layout()
         self._changed()
         n = len(filing.pages)
-        self._offer_undo(filing, f'Filed {n} {"tab" if n == 1 else "tabs"} in “{path}”.')
+        count = f'{n} {"tab" if n == 1 else "tabs"}'
+        if destination is _ORDINARY:
+            text = f'Unpinned {count}.'
+        elif destination is None:
+            text = f'Moved {count} to the loose shelf.'
+        else:
+            text = f'Filed {count} in “{destination}”.'
+        self._offer_undo(filing, text)
         return True
+
+    def _set_group(self, tab, group):
+        pinned = group is not _ORDINARY
+        if tab.data.pinned != pinned:
+            tab.set_pinned(pinned)
+        if group is None or group is _ORDINARY:
+            self.members.pop(tab, None)
+        else:
+            self.members[tab] = group
 
     def _move_before(self, pages, before):
         """Move only these pages. Sources can lie on *both* sides of the insertion gap."""
@@ -699,7 +726,7 @@ class _Spaces(QObject):
                     and (filing.parent is None or filing.parent in self.names))
         if isinstance(filing, _Batch):
             splits = getattr(self.window, '_zen_splits', None)
-            return (filing.destination in self.names
+            return ((filing.destination in (None, _ORDINARY) or filing.destination in self.names)
                     and all(run.origin in (None, _ORDINARY) or run.origin in self.names for run in filing.runs)
                     and all(not sip.isdeleted(t) and not t.pending_removal and self._group(t) == filing.destination
                             and (splits.partner(t) if splits is not None else None) is mate
@@ -738,7 +765,7 @@ class _Spaces(QObject):
             crossed = range(old, new) if old < new else range(new + 1, old + 1)
             for index in crossed:
                 tab = self.tabs.widget(index)
-                if (tab.data.pinned and self.name_of(tab) == filing.destination
+                if (self._group(tab) == filing.destination
                         and (isinstance(filing, _Batch) or tab not in filing.pages)):
                     self._clear_filing()
                     break
@@ -806,12 +833,7 @@ class _Spaces(QObject):
                 gap = max(last_gap.get(run.origin, 0), gap)
                 last_gap[run.origin] = gap
                 for tab in run.pages:
-                    if run.origin is _ORDINARY:
-                        tab.set_pinned(False)  # pin_changed also removes folder membership.
-                    elif run.origin is None:
-                        self.members.pop(tab, None)
-                    else:
-                        self.members[tab] = run.origin
+                    self._set_group(tab, run.origin)
                 self._move_before(run.pages, siblings[gap] if gap < len(siblings) else ends[run.origin])
         finally:
             self.changing = False
