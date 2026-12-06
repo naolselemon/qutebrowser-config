@@ -331,7 +331,7 @@ class _RailViewport(QObject):
             end = start + len(entries) * _FOLDER_HEADER
             if y >= end:
                 path, count = entries[-1]
-                return end, stop, path if count and not spaces.names[path] else ''
+                return end, stop, path if count and not spaces.is_folded(path) else ''
         slot = (y - start) // _FOLDER_HEADER
         start += slot * _FOLDER_HEADER
         return start, start + _FOLDER_HEADER, entries[slot][0].rpartition('/')[0]
