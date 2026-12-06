@@ -362,7 +362,9 @@ def exercise():
         until(lambda: window._zen_desktop_animations().enabled, 'Backing motion was not enabled')
         changes.clear()
         move(QPoint(bar.width() + 20, seam))  # Compare paper ink, not station hover.
-        station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 8 - (top + 10))
+        # End where the independently measured moving flap starts, not at
+        # its old resting rim. The labels, buttons and station dots stay fixed.
+        station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 10 - (top + 10))
         pins_at_home = frame().copy(0, 0, bar.width(), top)
         # Measure the actual ink between the front edge and connector. Both
         # words need paper above and below, and room at the outside edges.
@@ -385,23 +387,24 @@ def exercise():
             return sum(on and (i == 0 or not occupied[i - 1]) for i, on in enumerate(occupied))
 
         assert 4 in [dot_runs(y) for y in range(track_y - 2, track_y + 3)], 'Missing station dots below count'
-        # Find the upward cutout in the paper itself. The travelling thread
-        # should meet its throat rather than slide past an unrelated curve.
+        # At rest the flat-ended folder tab points down into the body. As
+        # the row docks, the front retracts towards the spine; the label
+        # and station targets above it do not move.
         paper = QColor(window._zen_theme_palette['lighter_background']).rgba()
 
         def lip(image):
             return [next(y for y in range(seam - 10, seam + 6) if image.pixel(x, y) != paper)
                     for x in range(14, bar.width() - 14)]
 
-        edge_profile = lip(frame())
-        crest = min(edge_profile)
-        throat = [x + 14 for x, y in enumerate(edge_profile) if y == crest]
-        mouth_x = (throat[0] + throat[-1]) / 2
-        assert max(edge_profile) - crest >= 5 and abs(inlet_strip[0] + docking[0] - mouth_x) < 4, (
-            'Rail and inlet did not meet', mouth_x, docking, inlet_strip)
-        assert all(abs(b - a) <= 2 for a, b in zip(edge_profile, edge_profile[1:])), 'Jagged shoulder'
-        positions = [0, *(center + dx for center in centers + regular for dx in (-step, 0, step))]
-        outward = {}
+        closed_profile = lip(frame())
+        tongue = max(closed_profile)
+        land = [x + 14 for x, y in enumerate(closed_profile) if y == tongue]
+        assert tongue >= closed_profile[-1] + 4 and len(land) >= 7, 'Missing inverted folder tab'
+        clearance = (centers[1] - centers[0] + 1) // 2
+        late = clearance - 3
+        positions = [0, *(center + dx for center in centers + regular
+                          for dx in (-step, 0, step, late, clearance))]
+        outward, profiles = {}, {}
         for position in positions:
             travel(position)
             image = frame()
@@ -409,7 +412,22 @@ def exercise():
             assert mark(loose) == pin_at_home and root_title() == title_at_home
             assert image.copy(0, 0, bar.width(), top) == pins_at_home
             current_face = image.copy(12, top + 10, station_face.width(), station_face.height())
-            assert current_face == station_face and lip(image) == edge_profile, 'Cabinet face or lip moved'
+            assert current_face == station_face, 'Opening the flap shifted the header'
+            profiles[position] = lip(image)
+        for center in centers + regular:
+            opened = profiles[center]
+            crest = min(opened)
+            throat = [x + 14 for x, y in enumerate(opened) if y == crest]
+            mouth_x = (throat[0] + throat[-1]) / 2
+            assert max(opened) - crest >= 4 and abs(inlet_strip[0] + docking[0] - mouth_x) < 4, (
+                'Flap missed the incoming rail', mouth_x, docking)
+            col = round(mouth_x) - 14
+            assert opened[col] + 7 <= closed_profile[col], 'Closed tab did not lift clear of the row'
+            assert opened[col] < profiles[center - step][col] < closed_profile[col], 'Flap snapped open'
+            assert all(abs(b - a) <= 2 for a, b in zip(opened, opened[1:])), 'Jagged shoulder'
+            if center in centers:
+                assert opened[col] < profiles[center + late][col] < closed_profile[col], 'Flap snapped shut'
+                assert profiles[center + clearance] == closed_profile, 'Flap did not reseat after the row passed'
         for n, center in enumerate(centers[:3]):
             assert any(outward[center + dx] not in settled[n:n + 2] for dx in (-step, 0, step)), (
                 'A page appeared all at once instead of sliding in', names[n])
@@ -419,9 +437,13 @@ def exercise():
         for position in reversed(positions):
             travel(position)
             assert backing() == outward[position], ('Page edges did not retrace', position)
+            assert lip(frame()) == profiles[position], ('Flap did not retrace the same opening', position)
         assert mark(first).y() == seam + regular[0] and not changes and tabs.currentWidget() is last
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Backing motion was not disabled')
+        travel(centers[0])
+        assert lip(frame()) == closed_profile, 'Reduced motion unfolded the flap'
+        travel(0)
 
         # Use painted coordinates, not tab indices: several pins can share a
         # row, and an empty folder can share a native band with another heading.

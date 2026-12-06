@@ -1,9 +1,9 @@
 """Window-local folders of native pinned tabs; folder headings are not tabs."""
 
 import re
-from collections import defaultdict
-from itertools import chain
-from weakref import WeakKeyDictionary
+from collections import defaultdict, namedtuple
+from itertools import chain, islice
+from weakref import WeakKeyDictionary, ref
 
 from qutebrowser.api import cmdutils
 from qutebrowser.mainwindow.mainwindow import MainWindow
@@ -11,6 +11,10 @@ from qutebrowser.misc import objects
 from qutebrowser.qt import sip
 from qutebrowser.qt.core import QEvent, QObject, QTimer
 from qutebrowser.utils import message, objreg
+
+
+# Only the moved block, its old slot, and folds opened by this particular drop.
+_Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened')
 
 
 def _valid_name(name):
@@ -48,6 +52,7 @@ class _Spaces(QObject):
         self.counts = {}  # Path -> all pins in its subtree (including hidden split mates).
         self.peek_rows = {}  # Closed heading -> first four native indices, including split mates.
         self.members = WeakKeyDictionary()
+        self._filing = None
         self.changing = False
         self.first = self.last = -1
         self.pin_total = 0
@@ -141,6 +146,10 @@ class _Spaces(QObject):
         """Index only real, visible rail rows. A split counts both its live tabs."""
         if self.browser.is_shutting_down:
             return
+        # Splitting and separating both refresh the rail synchronously. Check now,
+        # not just on Undo: separating and re-pairing must not revive an old move.
+        if self._filing is not None and not self._filing_live(self._filing):
+            self._clear_filing()
         counts = dict.fromkeys(self.names, 0)
         folded = set()
         peek_rows = {}
@@ -241,49 +250,28 @@ class _Spaces(QObject):
 
     def pin_changed(self, tab):
         if not tab.data.pinned:
+            if self._filing is not None and tab in self._filing.pages:
+                self._clear_filing()
             self.members.pop(tab, None)
         if not self.changing:
             self._layout_timer.start(0)
 
-    def regroup(self, pages=(), neighbor=None, after=False):
+    def regroup(self):
         """Loose pins first, then each folder's direct pins in tree preorder."""
         if self.changing or self.browser.is_shutting_down:
-            return False
-        moved = False
-        if self.names or pages:
+            return
+        if self.names:
             groups = defaultdict(list)
             for tab in self.browser.widgets():
-                if tab.data.pinned and tab not in pages:
+                if tab.data.pinned:
                     groups[self.members.get(tab)].append(tab)
-            if pages:
-                name = self.members.get(pages[0])
-                group = groups[name]
-                slot = len(group) if neighbor is None else group.index(neighbor) + after
-                group[slot:slot] = pages
-                # Move the source, not every intervening pin. The ordinary regroup
-                # below still repairs unrelated pending native pin/order changes.
-                start = slot
-                for path in chain((None,), self.names):
-                    if path == name:
-                        break
-                    start += len(groups.get(path, ()))
-                offsets = range(len(pages))
-                if self.tabs.indexOf(pages[0]) < start:
-                    offsets = reversed(offsets)
-                for offset in offsets:
-                    index = self.tabs.indexOf(pages[offset])
-                    if index != start + offset:
-                        self.bar.moveTab(index, start + offset)
-                        moved = True
             dest = 0
             for name in chain((None,), self.names):
                 for tab in groups.get(name, ()):
                     if self.tabs.widget(dest) is not tab:
                         self.bar.moveTab(self.tabs.indexOf(tab), dest)
-                        moved = True
                     dest += 1
         self.refresh_layout()
-        return moved
 
     def _changed(self):
         # Same throttled, private-window-aware save as native session edits.
@@ -319,6 +307,8 @@ class _Spaces(QObject):
         self._remember_place()
         self.previewed = ()
         self.names[name] = not self.names[name]
+        if self._filing is not None:
+            self._filing.opened.discard(name)  # Even toggling twice expresses a newer choice.
         self._index_folds()
         self.refresh_layout()
         self.bar.update()  # Empty folders also have a disclosure indicator.
@@ -328,6 +318,8 @@ class _Spaces(QObject):
         name = self._name(text)
         if name in self._parents.values():
             raise cmdutils.CommandError(f'Space “{name}” has subfolders. Delete its subfolders first.')
+        if self._filing is not None and name in (self._filing.origin, self._filing.destination):
+            self._clear_filing()
         self._remember_place()
         self.previewed = ()
         parent = self._parents.pop(name)
@@ -356,16 +348,36 @@ class _Spaces(QObject):
             message.info(f'Already in “{name}”.')
             return
         self._remember_place()
-        self._file(self._pages(current), name)
+        pages = self._pages(current)
+        if self._filing is not None and current in self._filing.pages:
+            self._clear_filing()
+        self._file(pages, name)
         self._changed()
         message.info(f'Filed in “{name}”.' if name is not None else 'Removed from space; still pinned.')
 
     def _pages(self, tab):
         splits = getattr(self.window, '_zen_splits', None)
         other = splits.partner(tab) if splits is not None else None
-        return (tab,) if other is None else sorted((tab, other), key=self.tabs.indexOf)
+        return (tab,) if other is None else tuple(sorted((tab, other), key=self.tabs.indexOf))
 
-    def _file(self, pages, name, neighbor=None, after=False):
+    def _insertion(self, pages, path, neighbor=None, after=False):
+        """Native insertion index with the moving pages excluded."""
+        if neighbor is not None:
+            edge = self._pages(neighbor)[-1 if after else 0]
+            index = self.tabs.indexOf(edge) + after
+            return index - sum(self.tabs.indexOf(tab) < index for tab in pages)
+        # Heading (including an empty folder): append after all earlier groups.
+        through = set()
+        for name in chain((None,), self.names):
+            through.add(name)
+            if name == path:
+                break
+        return sum(tab.data.pinned and tab not in pages and self.members.get(tab) in through
+                   for tab in self.browser.widgets())
+
+    def _file(self, pages, name, start=None):
+        if start is None:
+            start = self._insertion(pages, name)
         self.changing = True
         try:
             for tab in pages:
@@ -377,11 +389,83 @@ class _Spaces(QObject):
                     self.members[tab] = name
         finally:
             self.changing = False
-        return self.regroup(pages, neighbor, after)
+        # Shift only the filed block. Moving backwards through it on a move
+        # towards the end preserves both native split halves in their exact order.
+        offsets = range(len(pages))
+        if self.tabs.indexOf(pages[0]) < start:
+            offsets = reversed(offsets)
+        for offset in offsets:
+            index = self.tabs.indexOf(pages[offset])
+            if index != start + offset:
+                self.bar.moveTab(index, start + offset)
+        self.refresh_layout()
 
     def _live_pin(self, tab):
         return (tab is not None and not sip.isdeleted(tab) and not tab.pending_removal
                 and tab.data.pinned and self.tabs.indexOf(tab) >= 0)
+
+    def _filing_live(self, filing):
+        return (not self.browser.is_shutting_down
+                and (filing.origin is None or filing.origin in self.names)
+                and (filing.destination is None or filing.destination in self.names)
+                and all(self._live_pin(t) and self.name_of(t) == filing.destination for t in filing.pages)
+                and self._pages(filing.pages[0]) == filing.pages)
+
+    def _clear_filing(self):
+        filing = self._filing
+        if filing is None:
+            return
+        self._filing = None
+        self.bar.tabMoved.disconnect(self._filed_page_moved)
+        for tab in filing.pages:
+            if not sip.isdeleted(tab):
+                tab.shutting_down.disconnect(self._clear_filing)
+        self.window._messageview.clear_filing()
+
+    def _filed_page_moved(self, old, new):
+        filing = self._filing
+        if self.tabs.widget(new) in filing.pages:
+            # Native pin regrouping may move this page past *other groups*
+            # after an unrelated edit. Only its own group's order matters.
+            crossed = range(old, new) if old < new else range(new + 1, old + 1)
+            for index in crossed:
+                tab = self.tabs.widget(index)
+                if tab not in filing.pages and tab.data.pinned and self.name_of(tab) == filing.destination:
+                    self._clear_filing()
+                    break
+
+    def _anchor(self, index, path):
+        tab = self.tabs.widget(index)
+        return ref(tab) if self._live_pin(tab) and self.name_of(tab) == path else None
+
+    def _old_slot(self, filing):
+        for anchor, after in ((filing.following, False), (filing.previous, True)):
+            tab = anchor() if anchor is not None else None
+            if self._live_pin(tab) and self.name_of(tab) == filing.origin:
+                return self._insertion(filing.pages, filing.origin, tab, after)
+        # Both adjacent pins left. Clamp the old *folder-local* ordinal to
+        # today's group, respecting any new split pair straddling that slot.
+        group = (t for t in self.browser.widgets() if t not in filing.pages
+                 and t.data.pinned and not t.pending_removal and self.name_of(t) == filing.origin)
+        neighbor = next(islice(group, filing.ordinal, None), None)
+        return self._insertion(filing.pages, filing.origin, neighbor)
+
+    def undo_filing(self):
+        filing = self._filing
+        if filing is None:
+            return False
+        self._clear_filing()
+        if not self._filing_live(filing):
+            return False
+        self._remember_place()
+        if filing.opened:
+            for path in filing.opened:
+                self.names[path] = True
+            self._index_folds()
+            self.bar.update()
+        self._file(filing.pages, filing.origin, self._old_slot(filing))
+        self._changed()
+        return True
 
     def drop_pin(self, tab, path, neighbor=None, after=False):
         """Drop a native pin or split at a visible, open destination without selecting it."""
@@ -391,28 +475,51 @@ class _Spaces(QObject):
             self.preview_folders(())
             return False
         pages = self._pages(tab)
-        if neighbor in pages:
+        origin = self.name_of(tab)
+        first = self.tabs.indexOf(pages[0])
+        if neighbor in pages or any(not self._live_pin(page) or self.name_of(page) != origin
+                                    or self.tabs.widget(first + i) is not page for i, page in enumerate(pages)):
             self.preview_folders(())
             return False
-        if neighbor is not None:
-            neighbor = self._pages(neighbor)[-1 if after else 0]
+        start = self._insertion(pages, path, neighbor, after)
+        if origin == path and first == start:
+            self.preview_folders(())
+            return False
 
         self._remember_place()
-        changed = self.name_of(tab) != path
+        self._clear_filing()
+        opened = set()
         if self.previewed:
             ancestor = path
             while ancestor is not None:
                 if self.names[ancestor]:  # Valid open destination: only a preview could have opened it.
                     self.names[ancestor] = False
-                    changed = True
+                    opened.add(ancestor)
                 ancestor = self._parents[ancestor]
             self.previewed = ()
             self._index_folds()
             self.bar.update()
-        if self._file(pages, path, neighbor, after) or changed:
-            self._changed()
-            return True
-        return False
+        previous = self._anchor(first - 1, origin)
+        following = self._anchor(first + len(pages), origin)
+        ordinal = 0
+        while first > ordinal:
+            sibling = self.tabs.widget(first - ordinal - 1)
+            if not sibling.data.pinned or self.name_of(sibling) != origin:
+                break
+            ordinal += 1
+        filing = _Filing(pages, origin, path, previous, following, ordinal, opened)
+        self._file(pages, path, start)
+        self._filing = filing
+        for page in pages:
+            page.shutting_down.connect(self._clear_filing)
+        self.bar.tabMoved.connect(self._filed_page_moved)
+        self._changed()
+        what = 'split' if len(pages) == 2 else 'pin'
+        where = 'the loose shelf' if path is None else f'“{path}”'
+        text = f'Reordered {what} in {where}.' if origin == path else f'Moved {what} to {where}.'
+        # A late click on a replaced card must never consume the newer receipt.
+        self.window._messageview.show_filing(text, lambda: self._filing is filing and self.undo_filing())
+        return True
 
     def snapshot(self, tabs):
         if not self.names:
@@ -437,6 +544,7 @@ class _Spaces(QObject):
         return list(records.values())
 
     def restore(self, data, tabs):
+        self._clear_filing()
         self.previewed = ()
         self.names.clear()
         self._parents.clear()
@@ -477,6 +585,8 @@ def _install(window):
     if isinstance(old, _Spaces):
         return
     if old is not None:
+        if hasattr(old, '_clear_filing'):
+            old._clear_filing()
         tabs = old.browser.widgets()
         data = old.snapshot(tabs)
         old.browser.new_tab.disconnect(old.schedule_layout)
@@ -504,7 +614,7 @@ def _space_names(*, info):
     return model
 
 
-for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list', 'space-toggle'):
+for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list', 'space-toggle', 'space-undo'):
     objects.commands.pop(_name, None)
 
 
@@ -545,6 +655,14 @@ def space_remove(win_id):
 def space_delete(win_id, name: str):
     """Delete a leaf folder, moving its pins to the parent or loose shelf."""
     _at(win_id).delete(name)
+
+
+@cmdutils.register()
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+def space_undo(win_id):
+    """Undo the most recent pin or split drop in this window."""
+    if not _at(win_id).undo_filing():
+        raise cmdutils.CommandError('No filing move to undo in this window.')
 
 
 @cmdutils.register()

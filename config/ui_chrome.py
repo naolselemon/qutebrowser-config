@@ -969,20 +969,39 @@ def _thread_track(dx):
     return path
 
 
-@lru_cache(maxsize=8)
-def _lip_paths(width, port):
-    """Two shoulders rise to one rounded throat; no points or moving silhouette."""
+@lru_cache(maxsize=96)
+def _lip_paths(width, port, pose):
+    """A downward index tab unfolds into two leaves sharing the same hinges."""
     l, r = 7.5, width - 7.5
     corner = min(5., (r - l) / 8)
-    a, b = max(l + corner, port - 16), min(r - corner, port + 23)
-    rise = min(7.5, (port - a) * .76, (b - port) * .76)
-    rim = QPainterPath(QPointF(l, -5))
-    rim.quadTo(l, 0, l + corner, 0)
-    rim.lineTo(a, 0)
-    rim.cubicTo(a + (port - a) * .61, 0, port - (port - a) * .32, -rise, port, -rise)
-    rim.cubicTo(port + (b - port) * .32, -rise, b - (b - port) * .61, 0, b, 0)
-    rim.lineTo(r - corner, 0)
-    rim.quadTo(r, 0, r, -5)
+    a, b = max(l + corner, port - 19), min(r - corner, port + 32)
+    reach = min(1., (port - a) / 12, (b - port) / 18)
+    t = pose / 32
+    sill = -2.5
+
+    def leaf(y, narrow):
+        # The flat index at rest shortens to a rounded mouth over the spine.
+        left = port - (4.5 - 3.5 * narrow) * reach
+        right = port + (12. - 10.5 * narrow) * reach
+        path = QPainterPath(QPointF(a, sill))
+        path.cubicTo(a + (left - a) * .57, sill, left - (left - a) * .38, y, left, y)
+        path.lineTo(right, y)
+        path.cubicTo(right + (b - right) * .38, y, b - (b - right) * .57, sill, b, sill)
+        return path
+
+    tip = sill + 4.8 * reach
+    front = leaf(tip - 9.9 * reach * t, t)
+    back = pocket = None
+    if pose:
+        back = leaf(tip + 1.9 * reach * t, 0.)
+        pocket = QPainterPath(front)
+        pocket.connectPath(back.toReversed())
+        pocket.closeSubpath()
+    rim = QPainterPath(QPointF(l, sill - corner))
+    rim.quadTo(l, sill, l + corner, sill)
+    rim.connectPath(front)
+    rim.lineTo(r - corner, sill)
+    rim.quadTo(r, sill, r, sill - corner)
     face = QPainterPath(rim)
     face.lineTo(r, -9)
     face.lineTo(l, -9)
@@ -991,7 +1010,7 @@ def _lip_paths(width, port):
     opening.lineTo(r, 24)
     opening.lineTo(l, 24)
     opening.closeSubpath()
-    return rim, face, opening
+    return rim, face, opening, pocket, back
 
 
 @lru_cache(maxsize=8)
@@ -1006,7 +1025,10 @@ def _inlet_ink(background, foreground, accent, port):
     glint.setColorAt(0, edge)
     glint.setColorAt(.5, _tint(QColor(accent), .86))
     glint.setColorAt(1, edge)
-    return shadow, QPen(glint, 1.)
+    lining = QLinearGradient(0, -8, 0, 4.5)
+    lining.setColorAt(0, shade)
+    lining.setColorAt(1, QColor(background))
+    return shadow, QPen(glint, 1.), lining, QPen(_tint(QColor(accent), .50), .9)
 
 
 def _draw_return(painter, bar, spaces, view, accent, animated):
@@ -1035,9 +1057,13 @@ def _draw_return(painter, bar, spaces, view, accent, animated):
     # sides still fit when the rail retracts or the text gives way to dots.
     inset = 7.5 + min(5., (width - 15) / 8)
     port = max(inset, min(stations.face[2][0].x + 4.5, width - inset))
-    rim, face, opening = _lip_paths(width, port)
+    # stack_depth already accounts for actual visible headings, grid rows and
+    # ordinary tabs. In gutters or with reduced motion it has no fraction.
+    progress = view.stack_depth % 1 if animated else 0.
+    pose = round(32 * _smooth((progress - .03) / .46) * _smooth((1 - progress) / .24))
+    rim, face, opening, pocket, back = _lip_paths(width, port, pose)
     paper = MainWindow._zen_theme_palette
-    shadow, rim_pen = _inlet_ink(paper['background'], paper['foreground'], paper['accent'], port)
+    shadow, rim_pen, lining, back_pen = _inlet_ink(paper['background'], paper['foreground'], paper['accent'], port)
     painter.save()
     painter.translate(0, boundary)
     painter.fillPath(face, QColor(paper['lighter_background']))
@@ -1045,6 +1071,11 @@ def _draw_return(painter, bar, spaces, view, accent, animated):
     painter.setClipPath(opening, Qt.ClipOperation.IntersectClip)
     painter.fillRect(QRectF(7.5, -9, width - 15, 9), QColor(paper['background']))
     painter.fillRect(QRectF(7.5, -9, width - 15, 13.5), shadow)
+    if pocket is not None:
+        painter.fillPath(pocket, lining)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(back_pen)
+        painter.drawPath(back)
     if 0 < phase < 1:
         u = max(0., min(1., (phase - .24) / .76))
         painter.translate(port, 0)
