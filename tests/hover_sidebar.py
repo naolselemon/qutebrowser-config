@@ -180,6 +180,12 @@ def exercise():
         until(fully_open, 'Closing glide did not reverse')
         move(bar.mapTo(w, tile(article).center()))
         stays(True, delay + 100, 'Hover expired while over the rail')
+        here = bar.mapTo(w, tile(article).center())
+        for marked in (True, False):
+            QTest.mouseClick(handle, left, Qt.KeyboardModifier.ControlModifier, here)
+            batch = getattr(bar, '_zen_batch', None)
+            assert bool(batch and batch.is_marked(article)) == marked
+            stays(True, delay + 100, 'Marking the current tab dismissed the hover rail')
         assert snapshot(article) == full_page, 'Left hover changed the focused viewport'
         assert tabs.currentWidget() is article and QApplication.focusWidget() is focus
         assert js(article, state) == ['note', 'Keep this selection']
