@@ -3,7 +3,6 @@
 from bisect import bisect_left, bisect_right
 from html import escape
 from math import exp
-from urllib.parse import unquote
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt.core import (
@@ -237,9 +236,9 @@ class _RailViewport(QObject):
         self._preference = preference
         self.offset = self._limit = self._removed = 0
         self._cabinet = self._boundary = 0
-        self.route = ()
+        self.route = ''  # Canonical path at the seam; labels alone are not identities.
+        self.stations = None
         self.stack_depth = 0.0
-        self._path = ''
         self._seam_start = self._seam_stop = self._tail = 0
         self._indexed_before = None
         self._header_offsets = {}
@@ -378,26 +377,40 @@ class _RailViewport(QObject):
         start += slot * _FOLDER_HEADER
         return start, start + _FOLDER_HEADER, rank + slot, True, entries[slot][0].rpartition('/')[0]
 
-    def _sync_header(self, spaces):
+    def _sync_header(self, spaces, *, layout=False):
+        previous = self.route
         if not self.bar.vertical or not getattr(spaces, 'visible_indices', ()):
             changed = bool(self.route or self.stack_depth)
-            self._path, self.route, self.stack_depth = '', (), 0.0
+            self.route, self.stack_depth = '', 0.0
+            if self.stations is not None and (layout or previous):
+                self.stations.place()
             return changed
         y = self._boundary + self.body_shift()
-        changed = False
         if not self._seam_start <= y < self._seam_stop:
             (self._seam_start, self._seam_stop, self._rank, self._crossing,
-             path) = self._seam_interval(spaces, y)
-            if path != self._path:
-                self._path = path
-                self.route = tuple(map(unquote, path.split('/'))) if path else ()
-                changed = True
+             self.route) = self._seam_interval(spaces, y)
+        changed = previous != self.route
+        if self.stations is not None and (layout or changed):
+            self.stations.place()
         depth = float(self._rank)
         if self._crossing and self._preference and self._preference.enabled:
             depth += (y - self._seam_start) / (self._seam_stop - self._seam_start)
         changed |= depth != self.stack_depth
         self.stack_depth = depth
         return changed
+
+    def _heading_top(self, path):
+        """Painted heading top at zero offset, including loose-pager compression."""
+        spaces = self.bar._zen_spaces
+        anchor, slot = spaces.heading_slots[path]
+        band = self.band(spaces.last if anchor is None else anchor)
+        return self.heading_strip_top(anchor, band) + slot * _FOLDER_HEADER - self._removed
+
+    def scroll_to_station(self, path):
+        if path and path not in self.bar._zen_spaces.heading_slots:
+            return
+        self._follow_current = False
+        self._glide_to(self._heading_top(path) - self._boundary if path else 0)
 
     def _restore_folder_place(self, anchor):
         item, gap = anchor
@@ -417,9 +430,7 @@ class _RailViewport(QObject):
         if owner is None:  # A deleted subfolder can still land on its parent.
             owner = spaces.visible_owner.get(item.rpartition('/')[0])
         if owner is not None:
-            index, slot = spaces.heading_slots[owner]
-            band = self.band(spaces.last if index is None else index)
-            top = self.heading_strip_top(index, band) + slot * _FOLDER_HEADER - self.body_shift()
+            top = self._heading_top(owner) - self.offset
             self._shift_scroll(top - self._boundary - (gap if owner == item else max(0, gap)))
 
     def _shift_scroll(self, delta):
@@ -443,7 +454,7 @@ class _RailViewport(QObject):
             self._active_band = self._active_page = self._active_folder = None
             self._sync_compass()
             self._jump(0)
-            self._sync_header(spaces)
+            self._sync_header(spaces, layout=True)
             bar.update()  # Clear the previous header even when offset was already zero.
             if self._handle is not None:
                 self._handle.hide()
@@ -501,7 +512,7 @@ class _RailViewport(QObject):
             self._handle.place(self._boundary, body, self._limit)
         elif self._handle is not None:
             self._handle.hide()
-        self._sync_header(spaces)
+        self._sync_header(spaces, layout=True)
         self._sync_compass(force=True)
         bar.update()
 
@@ -551,8 +562,7 @@ class _RailViewport(QObject):
                 self._active_page = row // self._capacity * self._capacity
         elif index in spaces.folded_rows:
             self._active_folder = spaces.visible_owner[spaces.members[spaces.tabs.widget(index)]]
-            anchor, slot = spaces.heading_slots[self._active_folder]
-            top = self.heading_strip_top(anchor, self.band(anchor)) + slot * _FOLDER_HEADER - self._removed
+            top = self._heading_top(self._active_folder)
             self._active_band = top, top + _FOLDER_HEADER
         else:
             rect = bar._zen_rail_rect(index)
@@ -659,6 +669,8 @@ class _RailViewport(QObject):
             self._motion.start()
 
     def _wheel(self, event):
+        if self.stations is not None:
+            self.stations.cancel_press()
         pixels = event.pixelDelta()
         if self._handle is not None and self._handle.isVisible() and (pixels.y() or event.angleDelta().y()):
             self._handle.flash()
@@ -691,6 +703,8 @@ class _RailViewport(QObject):
     def dispose(self):
         self._layout.stop()
         self._motion.stop()
+        if self.stations is not None:
+            self.stations.dispose()
         self.bar.removeEventFilter(self)
         self.bar.currentChanged.disconnect(self._selected)
         if self._preference is not None:

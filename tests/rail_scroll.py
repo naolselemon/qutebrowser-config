@@ -15,6 +15,8 @@ MOTION = ['gsettings', 'set', 'org.gnome.desktop.interface', 'enable-animations'
 
 
 def exercise():
+    from unittest.mock import patch
+    from PyQt6.QtGui import QPainter
     from PyQt6.QtTest import QTest
     from qutebrowser.commands.runners import CommandRunner
     from qutebrowser.qt.core import QPoint, QPointF, Qt, QTimer, QUrl
@@ -250,11 +252,11 @@ def exercise():
                     if pixel != gone.pixelColor(x, y) and max(abs(a - b) for a, b in
                             zip(pixel.getRgb()[:3], accent.getRgb()[:3])) < 32:
                         xs.append(x)
-            assert xs, 'Missing accent thread beside the folded corner'
+            assert xs, 'Missing accent thread beside the cabinet lip'
             return sum(xs) / len(xs)
 
         assert thread_x(tucked) > thread_x(entering) + 4, 'Connector did not travel sideways'
-        assert pose(-8) == tucked and pose(1) == entering, 'Fold did not retrace the same painted positions'
+        assert pose(-8) == tucked and pose(1) == entering, 'Thread did not retrace the same painted positions'
         assert mark(loose) == pin and root_title() == title and not changes
         pose(-8)
         subprocess.run(MOTION + ['false'], check=True)
@@ -357,6 +359,7 @@ def exercise():
         subprocess.run(MOTION + ['true'], check=True)
         until(lambda: window._zen_desktop_animations().enabled, 'Backing motion was not enabled')
         changes.clear()
+        move(QPoint(bar.width() + 20, seam))  # Compare paper ink, not station hover.
         station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 8 - (top + 10))
         pins_at_home = frame().copy(0, 0, bar.width(), top)
         # In a four-folder cabinet the count has four separate ink marks
@@ -368,6 +371,19 @@ def exercise():
             return sum(on and (i == 0 or not occupied[i - 1]) for i, on in enumerate(occupied))
 
         assert 4 in [dot_runs(y) for y in range(14, station_face.height())], 'Missing station dots below count'
+        # Read the silhouette from actual paper pixels, below the station dots.
+        # A single soft lip slopes down then up, with no second point or notch.
+        paper = QColor(window._zen_theme_palette['lighter_background']).rgba()
+
+        def lip(image):
+            return [next(y for y in range(top + 29, seam + 6) if image.pixel(x, y) != paper)
+                    for x in range(12, bar.width() - 12)]
+
+        edge_profile = lip(frame())
+        deepest = edge_profile.index(max(edge_profile))
+        assert min(edge_profile) < max(edge_profile) and all(
+            0 <= (b - a if i < deepest else a - b) <= 1
+            for i, (a, b) in enumerate(zip(edge_profile, edge_profile[1:]))), edge_profile
         positions = [0, *(center + dx for center in centers + regular for dx in (-step, 0, step))]
         outward = {}
         for position in positions:
@@ -377,14 +393,7 @@ def exercise():
             assert mark(loose) == pin_at_home and root_title() == title_at_home
             assert image.copy(0, 0, bar.width(), top) == pins_at_home
             current_face = image.copy(12, top + 10, station_face.width(), station_face.height())
-            # The existing folded return rises into the bottom-left of this
-            # rectangle. Keep testing its motion separately, not as fixed ink.
-            title_band = station_face.rect()
-            title_band.setBottom(view.fold_top() - (top + 10))
-            count_band = station_face.rect()
-            count_band.setLeft(count_band.center().x())
-            assert current_face.copy(title_band) == station_face.copy(title_band)
-            assert current_face.copy(count_band) == station_face.copy(count_band)
+            assert current_face == station_face and lip(image) == edge_profile, 'Cabinet face or lip moved'
         for n, center in enumerate(centers[:3]):
             assert any(outward[center + dx] not in settled[n:n + 2] for dx in (-step, 0, step)), (
                 'A page appeared all at once instead of sliding in', names[n])
@@ -466,14 +475,99 @@ def exercise():
         # Literal separators in folder names are not extra levels. At the
         # normal width the full trail fits; a compact rail preserves its leaf.
         parent_name, leaf = 'W › X', 'A/B%'
-        spaces.restore([{'path': [parent_name, leaf], 'tabs': [1, 2]}], pages)
+        article = report.parent / 'reading.html'
+        article.write_text('<title>Reading list</title><body style="height:6000px">Article</body>')
+
+        def start_reading(tab):
+            tab.load_url(QUrl.fromLocalFile(str(article)))
+            until(lambda: bar.page_title(tabs.indexOf(tab)) == 'Reading list', 'Reading fixture did not load')
+            tab.scroller.to_perc(y=65)
+            until(lambda: tab.scroller.pos_px().y() > 500, 'Fixture did not scroll')
+            return tab.scroller.pos_px()
+
+        reading = start_reading(last)
+        bar.setTabIcon(tabs.indexOf(last), icons[last])
+        spaces.restore([{'name': 'Closed', 'tabs': [], 'collapsed': True},
+                        {'path': [parent_name, leaf], 'tabs': [1, 2]}], pages)
+        saved_folders = spaces.snapshot(browser.widgets())
+        changes.clear()
+
+        def heading_tops():
+            # Measure the body headings' own painted rectangles at home, not
+            # the offsets or hit regions computed by the station controller.
+            tops = {}
+            draw = QPainter.drawText
+
+            def trace(p, *args):
+                if (len(args) == 3 and hasattr(args[0], 'top') and args[0].top() >= view.boundary()
+                        and args[1] & Qt.AlignmentFlag.AlignLeft.value):
+                    for name in (parent_name, leaf):
+                        text = p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, int(args[0].width()))
+                        if args[2] == text:
+                            tops[name] = int(args[0].top())
+                return draw(p, *args)
+
+            with patch.object(QPainter, 'drawText', trace):
+                bar.grab()
+            return tops
+
+        def station_dots():
+            dots = []
+            draw = QPainter.drawEllipse
+
+            def trace(p, *args):
+                if len(args) == 3 and isinstance(args[0], QPointF):
+                    center = p.worldTransform().map(args[0]).toPoint()
+                    if view.cabinet_top() <= center.y() < view.boundary():
+                        dots.append(center)
+                return draw(p, *args)
+
+            with patch.object(QPainter, 'drawEllipse', trace):
+                bar.grab()
+            return sorted(dots, key=lambda dot: dot.x())
+
         for width in (186, 116):
             run(f'set tabs.width {width}')
             until(lambda: bar.width() == width, 'Sidebar did not resize')
             wheel(title, pixels=10000)
+            home_tops = heading_tops()
+            home_marker = mark(first)
             wheel(title, pixels=view.boundary() - mark(filed).y())
             trail = path_labels()
             assert trail[-1] == leaf and (width != 186 or trail == ('Spaces', parent_name, leaf)), (width, trail)
+            deep = grip.value()
+            dots = station_dots()
+            labels = dict(stations())
+            blank = QPoint(bar.width() // 2, view.cabinet_top() + 1)
+            click(blank)
+            QTest.mousePress(window.windowHandle(), left, pos=bar.mapTo(window, labels[leaf]))
+            move(blank)
+            QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, blank))
+            assert grip.value() == deep and path_labels() == trail, 'Background or cancelled click navigated'
+
+            # The wide rail is still in reduced motion; every release must
+            # land immediately. Compact mode also exercises a real glide.
+            if width == 116:
+                subprocess.run(MOTION + ['true'], check=True)
+                until(lambda: window._zen_desktop_animations().enabled, 'Station motion was not enabled')
+            targets = [(dots[-1], leaf), (dots[0], None)]
+            if width == 186:
+                targets += [(labels[parent_name], parent_name), (labels['Spaces'], None)]
+            else:
+                targets.append((labels[leaf], leaf))
+            for point, name in targets:
+                wheel(title, pixels=grip.value() - deep)
+                dest = 0 if name is None else home_tops[name] - view.boundary()
+                click(point)
+                if width == 116:
+                    until(lambda: dest < grip.value() < deep, 'Station click did not glide')
+                    until(lambda: grip.value() == dest, 'Station glide missed its heading')
+                assert grip.value() == dest and mark(first) == home_marker - QPoint(0, dest), (
+                    'Station did not land at the painted heading or root', name, dest, grip.value())
+                assert tabs.currentWidget() is last and not changes and last.scroller.pos_px() == reading
+                assert spaces.snapshot(browser.widgets()) == saved_folders
+        subprocess.run(MOTION + ['false'], check=True)
+        until(lambda: not window._zen_desktop_animations().enabled, 'Station motion was not disabled')
         run('set tabs.width 218')
         until(lambda: bar.width() == 218, 'Sidebar width was not restored')
 
@@ -545,13 +639,7 @@ def exercise():
         tabs.setCurrentWidget(top)
         # Real document at a nonzero reading position. Clicks on either edge
         # must affect neither the selected tab nor the document scroll offset.
-        article = report.parent / 'compass.html'
-        article.write_text('<title>Reading list</title><body style="height:6000px">Article</body>')
-        top.load_url(QUrl.fromLocalFile(str(article)))
-        until(lambda: bar.page_title(0) == 'Reading list', 'Local reading fixture did not load')
-        top.scroller.to_perc(y=65)
-        until(lambda: top.scroller.pos_px().y() > 500, 'Fixture did not scroll')
-        reading_position = top.scroller.pos_px()
+        reading_position = start_reading(top)
         bar.setTabIcon(tabs.indexOf(top), icons[top])
         for _ in range(80):
             wheel(bar.rect().center(), angle=120)
@@ -588,7 +676,7 @@ def exercise():
         window.resize(1000, 2200)
         until(lambda: scroll_handle() is None and mark(top) and mark(end), 'Scrollbar remained when all rows fit')
         assert not compass(), 'Return button remained when all rows fit'
-        report.write_text('Switchyard station path, progressive and reversible backing, compass, folded return, quiet handle, anchoring and reduced motion passed.\nPASS\n')
+        report.write_text('Switchyard station navigation, progressive and reversible backing, compass, smooth lip, quiet handle, anchoring and reduced motion passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
     finally:
