@@ -25,12 +25,13 @@ _TONES = {
 _MARGIN = 14
 _GAP = 7
 _WIDTH = 348
+_FILING_TIMEOUT = 8000
 
 
 class _ToastCard(QWidget):
     dismissed = pyqtSignal(object)
 
-    def __init__(self, info, font, parent):
+    def __init__(self, font, parent):
         super().__init__(parent)
         self.setObjectName('zen-toast-card')
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -51,16 +52,15 @@ class _ToastCard(QWidget):
         self.body = QLabel(self)
         self.body.setFont(font)
         self.body.setWordWrap(True)
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.addWidget(self.kicker, 1)
-        header.addWidget(self.close_button)
+        self.header = QHBoxLayout()
+        self.header.setContentsMargins(0, 0, 0, 0)
+        self.header.addWidget(self.kicker, 1)
+        self.header.addWidget(self.close_button)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(27, 9, 13, 12)
         layout.setSpacing(3)
-        layout.addLayout(header)
+        layout.addLayout(self.header)
         layout.addWidget(self.body)
-        self.set_info(info)
 
     def _dismiss(self):
         self.dismissed.emit(self)
@@ -121,6 +121,55 @@ class _ToastCard(QWidget):
         painter.end()
 
 
+class _FilingCard(_ToastCard):
+    def __init__(self, text, callback, font, parent):
+        super().__init__(font, parent)
+        self._callback = callback
+        self._tone = 'accent'
+        self.kicker.setText('FILING')
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        self.body.setText(text)
+        self.undo_button = QToolButton(self)
+        self.undo_button.setText('Undo')
+        self.undo_button.setAccessibleName('Undo filing')
+        self.undo_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.undo_button.setFont(font)
+        self.undo_button.clicked.connect(self._undo)
+        self.header.insertWidget(1, self.undo_button)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._dismiss)
+        self.reset_timer()
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        super().refresh_theme()
+        palette = MainWindow._zen_theme_palette
+        self.undo_button.setStyleSheet(f'''
+            QToolButton {{ color: {palette['accent']}; background: transparent;
+                          border: 1px solid {palette['accent']}; border-radius: 4px;
+                          padding: 1px 7px; }}
+            QToolButton:hover, QToolButton:pressed {{ background: {palette['selection']}; }}
+        ''')
+
+    def reset_timer(self):
+        timeout = runtime_config.val.messages.timeout
+        if timeout:
+            self._timer.start(max(_FILING_TIMEOUT, timeout))
+        else:
+            self._timer.stop()
+
+    def disarm(self):
+        self._callback = None
+        self._timer.stop()
+
+    def _undo(self):
+        callback = self._callback
+        if callback is not None:
+            self._dismiss()  # Synchronously disarms this card before calling out.
+            callback()
+
+
 class _ToastStack(QScrollArea):
     """A bounded viewport, so older messages and long details stay scrollable."""
 
@@ -145,6 +194,7 @@ class _ToastStack(QScrollArea):
         self.setWidget(self._content)
         self._content.setAutoFillBackground(False)
         self._cards = []
+        self._filing = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.clear_messages)
@@ -164,8 +214,13 @@ class _ToastStack(QScrollArea):
             QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {{ height: 0; }}
             QScrollBar::sub-page:vertical, QScrollBar::add-page:vertical {{ background: transparent; }}
         ''')
-        for card in self._cards:
+        for card in self._ordered_cards():
             card.refresh_theme()
+
+    def _ordered_cards(self):
+        if self._filing is not None:
+            yield self._filing
+        yield from self._cards
 
     def _reset_timer(self):
         timeout = runtime_config.val.messages.timeout
@@ -177,9 +232,12 @@ class _ToastStack(QScrollArea):
     def _config_changed(self, setting):
         if setting == 'messages.timeout':
             self._reset_timer()
+            if self._filing is not None:
+                self._filing.reset_timer()
 
     @pyqtSlot(message.MessageInfo)
     def show_message(self, info):
+        first_message = int(self._filing is not None)
         for index, card in enumerate(self._cards):
             if card.info == info or (info.replace is not None and card.info.replace == info.replace):
                 if card.info != info:
@@ -188,41 +246,71 @@ class _ToastStack(QScrollArea):
                     self._cards.pop(index)
                     self._cards.insert(0, card)
                     self._layout.removeWidget(card)
-                    self._layout.insertWidget(0, card)
+                    self._layout.insertWidget(first_message, card)
                 break
         else:
-            card = _ToastCard(info, self._font, self._content)
+            card = _ToastCard(self._font, self._content)
+            card.set_info(info)
             card.dismissed.connect(self._dismiss)
             self._cards.insert(0, card)
-            self._layout.insertWidget(0, card)
+            self._layout.insertWidget(first_message, card)
+            card.show()
+        self._show_stack()
+        self._reset_timer()
+
+    def show_filing(self, text, callback):
+        """Replace only this window's action, outside the global message bridge."""
+        self.clear_filing()
+        card = _FilingCard(text, callback, self._font, self._content)
+        self._filing = card
+        card.dismissed.connect(self._dismiss)
+        self._layout.insertWidget(0, card)
+        card.show()
+        self._show_stack()
+
+    def clear_filing(self):
+        if self._filing is not None:
+            self._filing.disarm()
+            self._remove(self._filing)
+            self._filing = None
+            self._after_removal()
+
+    def _show_stack(self):
         self.show()
         # The centered command raises itself; the native prompt does not.
         self.stackUnder(self._window._prompt_container)
         self.update_geometry.emit()
         self.verticalScrollBar().setValue(0)
-        self._reset_timer()
 
     def _remove(self, card):
+        card.dismissed.disconnect(self._dismiss)
         self._layout.removeWidget(card)
         card.hide()
         card.deleteLater()
 
     def _dismiss(self, card):
+        if card is self._filing:
+            self.clear_filing()
+            return
         self._cards.remove(card)
         self._remove(card)
-        if self._cards:
+        if not self._cards:
+            self._timer.stop()
+        self._after_removal()
+
+    def _after_removal(self):
+        if self._layout.count():
             self.update_geometry.emit()
         else:
             self.hide()
-            self._timer.stop()
 
     @pyqtSlot()
     def clear_messages(self):
         for card in self._cards:
             self._remove(card)
         self._cards.clear()
-        self.hide()
         self._timer.stop()
+        self._after_removal()
 
     def eventFilter(self, watched, event):
         if (event.type() in (QEvent.Type.Resize, QEvent.Type.Move)
@@ -231,26 +319,26 @@ class _ToastStack(QScrollArea):
         return super().eventFilter(watched, event)
 
     def reposition(self):
-        if not self._cards:
+        count = self._layout.count()
+        if not count:
             return
         area = QRect(self._page_area.mapTo(self._window, QPoint()), self._page_area.size())
         if area.isEmpty():
             area = self._window.rect()
         width = max(1, min(_WIDTH, area.width() - 2 * _MARGIN))
         limit = max(1, min(area.height() - 2 * _MARGIN, max(85, area.height() // 2)))
-        count = len(self._cards)
         visible = min(count, 3)
         card_width = width
         if visible < count:
             card_width -= self.verticalScrollBar().sizeHint().width()
-        heights = [card.heightForWidth(max(1, card_width)) for card in self._cards]
+        heights = [card.heightForWidth(max(1, card_width)) for card in self._ordered_cards()]
         height = sum(heights[:visible]) + _GAP * (visible - 1)
         if visible == count and height > limit:
             card_width -= self.verticalScrollBar().sizeHint().width()
-            heights = [card.heightForWidth(max(1, card_width)) for card in self._cards]
+            heights = [card.heightForWidth(max(1, card_width)) for card in self._ordered_cards()]
             height = sum(heights) + _GAP * (count - 1)
         # Use the same wrapped heights for Qt's layout and for the scroll range.
-        for card, card_height in zip(self._cards, heights):
+        for card, card_height in zip(self._ordered_cards(), heights):
             card.setFixedHeight(card_height)
         self._content.setMinimumHeight(sum(heights) + _GAP * (count - 1))
         self.setGeometry(area.right() - width - _MARGIN + 1, area.top() + _MARGIN,
@@ -271,11 +359,18 @@ def _update_overlay_geometry(window, widget, centered, padding):
 def _install_existing(window):
     old = window._messageview
     if getattr(old, '_zen_toasts', False):
-        old.refresh_theme()
-        return
-    pending = [message.MessageInfo(card.level, card.text(), card.replace,
-                                   card.textFormat() == Qt.TextFormat.RichText)
-               for card in old._messages]
+        if hasattr(old, 'clear_filing'):
+            old.clear_filing()  # A callback from the previous config must not survive.
+        # Toasts are newest first; show_message will prepend them again.
+        pending = [card.info for card in reversed(old._cards)]
+        remaining = old._timer.remainingTime()
+        old._page_area.removeEventFilter(old)
+        runtime_config.instance.changed.disconnect(old._config_changed)
+    else:
+        pending = [message.MessageInfo(card.level, card.text(), card.replace,
+                                       card.textFormat() == Qt.TextFormat.RichText)
+                   for card in old._messages]
+        remaining = old._clear_timer.remainingTime()
     bridge = message.global_bridge
     bridge.show_message.disconnect(old.show_message)
     bridge.clear_messages.disconnect(old.clear_messages)
@@ -291,6 +386,8 @@ def _install_existing(window):
     bridge.clear_messages.connect(view.clear_messages)
     for info in pending:
         view.show_message(info)
+    if pending and remaining >= 0 and runtime_config.val.messages.timeout:
+        view._timer.start(remaining)
 
 
 def _retheme(window):
