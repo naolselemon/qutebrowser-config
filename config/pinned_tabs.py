@@ -220,17 +220,18 @@ def _set_pinned(tab, pinned):
     index = tabs.indexOf(tab)
     if index == -1:
         return
-    count = sum(tabs.widget(i).data.pinned for i in range(tabs.count()))
-    # A new pin goes after the existing pins; an unpin leads the regular tabs.
-    target = count - 1 if pinned else count
     bar = tabs.tab_bar()
     spaces = getattr(bar, '_zen_spaces', None)
     if spaces is not None:
         spaces.pin_changed(tab)
-    if index != target:
-        bar.moveTab(index, target)
-    bar.refresh()
-    bar.on_current_changed()
+    # A folder transaction places its pages itself and refreshes the rail once.
+    if not getattr(spaces, 'changing', False):
+        count = sum(tabs.widget(i).data.pinned for i in range(tabs.count()))
+        target = count - 1 if pinned else count  # Last pin or first ordinary tab.
+        if index != target:
+            bar.moveTab(index, target)
+        bar.refresh()
+        bar.on_current_changed()
     _restore_tab_icon(tab)
 
 

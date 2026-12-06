@@ -181,6 +181,20 @@ def _draw_pair_mark(painter, x, y, color):
     painter.restore()
 
 
+def _draw_filing_mark(painter, x, y, accent):
+    """A checked ticket; leave the native number, split mark and site icon visible."""
+    painter.save()
+    painter.translate(x, y)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(accent)
+    painter.drawRoundedRect(QRectF(0, 0, 13, 12), 3, 3)
+    painter.setPen(QPen(QColor(MainWindow._zen_theme_palette['background']), 1.55,
+                        Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawLine(QPointF(3.2, 6.2), QPointF(5.5, 8.4))
+    painter.drawLine(QPointF(5.5, 8.4), QPointF(9.8, 3.7))
+    painter.restore()
+
+
 def _draw_tab_address(painter, bar, index, rect, foreground):
     """The command takes the native position, including folded tabs and split mates."""
     painter.save()
@@ -197,6 +211,10 @@ def _draw_tab_address(painter, bar, index, rect, foreground):
     edge = label.left() - 5
     if _paired(bar, index):
         _draw_pair_mark(painter, edge - 12, cy, foreground)
+        edge -= 17
+    batch = getattr(bar, '_zen_batch', None)
+    if batch is not None and batch.is_marked(bar._tab_widget().widget(index)):
+        _draw_filing_mark(painter, edge - 13, cy - 6, QColor(MainWindow._zen_theme_palette['accent']))
         edge -= 17
     painter.restore()
     return edge
@@ -1238,6 +1256,7 @@ def _paint_tiles(painter, bar, spaces, view, region, pointer, accent, foreground
     if target is not None and not target.data.pinned:
         target = None
     tabs = bar._tab_widget()
+    batch = getattr(bar, '_zen_batch', None)
     current = bar.currentIndex()
     guide = getattr(bar, '_zen_rail_drop_guide', None)
     lifted = guide._tab if guide is not None and guide._dragging and guide._pinned_drag else None
@@ -1269,6 +1288,8 @@ def _paint_tiles(painter, bar, spaces, view, region, pointer, accent, foreground
             side = min(20, row.width() - 6)
             logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
             _tab_logo(tabs.widget(index), bar.tabIcon(index)).paint(painter, logo)
+        if batch is not None and batch.is_marked(tabs.widget(index)):
+            _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
         painter.setPen(accent if selected or hovered else _tint(foreground, .84))
         painter.drawText(row.adjusted(1, 0, -1, -4),
                          int(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter), f'{ordinal_index:02}')
@@ -1509,6 +1530,7 @@ class _RailDropGuide(QWidget):
                 self._bar._auto_hide_timer.start()
         self._resume_hide = False
         self._blocked_press = False
+        self._mark_press = None
         self._pressed_folder = None
         self._pinned_drag = False
         self._tab = None
@@ -1531,6 +1553,13 @@ class _RailDropGuide(QWidget):
                 spaces._layout_timer.stop()
                 spaces.regroup()
             index = _rail_index(bar, pos)
+            if (event.button() == Qt.MouseButton.LeftButton and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+                    and spaces is not None and hasattr(MainWindow, '_zen_batch_for')):
+                self._blocked_press = True
+                if index >= 0 and kind == QEvent.Type.MouseButtonPress:
+                    self._mark_press = self._tabs.widget(index)
+                    self._press_position = pos
+                return True  # Mark on a matching release, never hand this gesture to QTabBar.
             if index < 0:
                 # The true empty bar keeps its configured empty-bar actions.
                 # A shelf heading, padding or unused grid cell is not a tab.
@@ -1575,6 +1604,11 @@ class _RailDropGuide(QWidget):
             if kind == QEvent.Type.MouseButtonDblClick:
                 bar.tabBarDoubleClicked.emit(index)
             return True
+        elif kind == QEvent.Type.MouseMove and getattr(self, '_mark_press', None) is not None:
+            if ((event.position().toPoint() - self._press_position).manhattanLength()
+                    >= QGuiApplication.styleHints().startDragDistance()):
+                self._mark_press = None
+            return True
         elif kind == QEvent.Type.MouseMove and self._tab is not None:
             if event.buttons() != Qt.MouseButton.LeftButton:
                 self._clear()
@@ -1591,8 +1625,14 @@ class _RailDropGuide(QWidget):
             return True
         elif kind == QEvent.Type.MouseButtonRelease and getattr(self, '_blocked_press', False):
             name = self._pressed_folder
+            marked = self._mark_press
             self._clear()
-            if (name is not None and event.button() == Qt.MouseButton.LeftButton
+            pos = event.position().toPoint()
+            if (marked is not None and not sip.isdeleted(marked) and event.button() == Qt.MouseButton.LeftButton
+                    and (pos - self._press_position).manhattanLength() < QGuiApplication.styleHints().startDragDistance()
+                    and (index := _rail_index(bar, pos)) >= 0 and self._tabs.widget(index) is marked):
+                MainWindow._zen_batch_for(bar._zen_spaces).toggle(marked)
+            elif (name is not None and event.button() == Qt.MouseButton.LeftButton
                     and name != getattr(bar._zen_spaces, 'focus_root', None)
                     and _folder_at(bar, event.position().toPoint()) == name):
                 bar._zen_spaces.toggle(name)

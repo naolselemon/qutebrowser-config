@@ -15,8 +15,26 @@ from qutebrowser.qt.core import QEvent, QObject, QTimer, Qt
 from qutebrowser.utils import message, objreg, usertypes
 
 
-# Only the moved block, its old slot, and folds opened by this particular drop.
+# Single drag: only its block, old slot, and any folds it opened.
 _Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened temporary')
+
+_ORDINARY = object()  # Distinct from None, the loose pinned group.
+
+
+@dataclass
+class _BatchRun:
+    origin: object
+    pages: list
+    ordinal: int  # Number of *unmoved* siblings before this run.
+    previous: ref | None
+    following: ref | None = None
+
+
+@dataclass
+class _Batch:
+    destination: str
+    pages: dict  # Moved tab -> its split partner or None, in native order.
+    runs: list   # Only the inverse slots; never retain an old tab list or folder tree.
 
 
 @dataclass
@@ -166,10 +184,16 @@ class _Spaces(QObject):
         if guide is not None:
             guide._clear()
 
+    def _clear_marks(self):
+        batch = getattr(self.bar, '_zen_batch', None)
+        if batch is not None:
+            batch.clear()
+
     def focus_folder(self, text):
         name = self._name(text)
         if name == self.focus_root:
             return
+        self._clear_marks()
         self._clear_drag()
         view = getattr(self.bar, '_zen_rail_viewport', None)
         if hasattr(view, 'begin_folder_focus'):
@@ -182,6 +206,7 @@ class _Spaces(QObject):
         self.refresh_layout()
 
     def _reset_focus(self):
+        self._clear_marks()
         _FocusKeys.detach(self)
         self.focus_root = None
         self._focus_folds.clear()
@@ -341,13 +366,16 @@ class _Spaces(QObject):
         peek = getattr(self.bar, '_zen_tab_peek', None)
         if peek is not None:
             peek.folder_changed()
+        batch = getattr(self.bar, '_zen_batch', None)
+        if batch is not None:
+            batch.sync()
 
     def name_of(self, tab):
         return self.members.get(tab) if tab.data.pinned else None
 
     def pin_changed(self, tab):
         if not tab.data.pinned:
-            if isinstance(self._filing, _Filing) and tab in self._filing.pages:
+            if isinstance(self._filing, (_Filing, _Batch)) and tab in self._filing.pages:
                 self._clear_filing()
             self.members.pop(tab, None)
         if not self.changing:
@@ -520,11 +548,99 @@ class _Spaces(QObject):
             return
         self._remember_place()
         pages = self._pages(current)
-        if isinstance(self._filing, _Filing) and current in self._filing.pages:
+        if isinstance(self._filing, (_Filing, _Batch)) and current in self._filing.pages:
             self._clear_filing()
         self._file(pages, name)
         self._changed()
         message.info(f'Filed in “{name}”.' if name is not None else 'Removed from space; still pinned.')
+
+    def _group(self, tab):
+        return self.members.get(tab) if tab.data.pinned else _ORDINARY
+
+    def file_batch(self, tabs, path):
+        """Append marked tabs to an existing folder, in native (not click) order."""
+        path = self._name(path)
+        splits = getattr(self.window, '_zen_splits', None)
+        requested = {}
+        for tab in tabs:
+            if tab not in requested:
+                mate = splits.partner(tab) if splits is not None else None
+                requested[tab] = mate
+                if mate is not None:
+                    requested[mate] = tab
+        if not requested:
+            raise cmdutils.CommandError('Mark at least one tab first.')
+
+        through = {None}
+        for name in self.names:
+            through.add(name)
+            if name == path:
+                break
+        before = None  # First surviving page after the destination group.
+        filing = _Batch(path, {}, [])
+        previous, pending = {}, {}
+        counts = defaultdict(int)
+        for i in range(self.tabs.count()):
+            tab = self.tabs.widget(i)
+            if tab is None:
+                continue
+            origin = self._group(tab)
+            if tab in requested:
+                mate = requested.pop(tab)
+                if tab.pending_removal:
+                    raise cmdutils.CommandError('A marked tab is closing.')
+                if mate is not None:
+                    left = splits.by_tab[tab].tabs[0]
+                    if (self.tabs.widget(i + (1 if tab is left else -1)) is not mate
+                            or self._group(mate) != origin):
+                        raise cmdutils.CommandError('The marked split has changed.')
+                if origin != path:
+                    filing.pages[tab] = mate
+                    run = pending.get(origin)
+                    if run is None:
+                        prior = previous.get(origin)
+                        run = _BatchRun(origin, [], counts[origin], ref(prior) if prior is not None else None)
+                        pending[origin] = run
+                        filing.runs.append(run)
+                    run.pages.append(tab)
+                    continue
+            if before is None and origin not in through:
+                before = tab
+            if (run := pending.pop(origin, None)) is not None:
+                run.following = ref(tab)
+            previous[origin] = tab
+            counts[origin] += 1
+        if requested or self.browser.is_shutting_down:
+            raise cmdutils.CommandError('A marked tab no longer belongs to this window.')
+        if not filing.pages:
+            return False  # Already-filed pins keep their slots and the older Undo.
+
+        self._remember_place()
+        self._clear_filing()
+        self.changing = True  # No single-pin placement or split separation mid-transaction.
+        try:
+            for tab in filing.pages:
+                if not tab.data.pinned:
+                    tab.set_pinned(True)
+                self.members[tab] = path
+            self._move_before(filing.pages, before)
+        finally:
+            self.changing = False
+        self.refresh_layout()
+        self._changed()
+        n = len(filing.pages)
+        self._offer_undo(filing, f'Filed {n} {"tab" if n == 1 else "tabs"} in “{path}”.')
+        return True
+
+    def _move_before(self, pages, before):
+        """Move only these pages. Sources can lie on *both* sides of the insertion gap."""
+        gap = self.tabs.count() if before is None else self.tabs.indexOf(before)
+        for tab in reversed(pages):
+            index = self.tabs.indexOf(tab)
+            target = gap - (index < gap)
+            if index != target:
+                self.bar.moveTab(index, target)
+            gap = target
 
     def _pages(self, tab):
         splits = getattr(self.window, '_zen_splits', None)
@@ -581,6 +697,13 @@ class _Spaces(QObject):
         if isinstance(filing, _BranchEdit):
             return (filing.destination in self.names and filing.origin not in self.names
                     and (filing.parent is None or filing.parent in self.names))
+        if isinstance(filing, _Batch):
+            splits = getattr(self.window, '_zen_splits', None)
+            return (filing.destination in self.names
+                    and all(run.origin in (None, _ORDINARY) or run.origin in self.names for run in filing.runs)
+                    and all(not sip.isdeleted(t) and not t.pending_removal and self._group(t) == filing.destination
+                            and (splits.partner(t) if splits is not None else None) is mate
+                            for t, mate in filing.pages.items()))
         return ((filing.origin is None or filing.origin in self.names)
                 and (filing.destination is None or filing.destination in self.names)
                 and all(self._live_pin(t) and self.name_of(t) == filing.destination for t in filing.pages)
@@ -591,7 +714,7 @@ class _Spaces(QObject):
         if filing is None:
             return
         self._filing = None
-        if isinstance(filing, _Filing):
+        if isinstance(filing, (_Filing, _Batch)):
             self.bar.tabMoved.disconnect(self._filed_page_moved)
             for tab in filing.pages:
                 if not sip.isdeleted(tab):
@@ -600,7 +723,7 @@ class _Spaces(QObject):
 
     def _offer_undo(self, filing, text):
         self._filing = filing
-        if isinstance(filing, _Filing):
+        if isinstance(filing, (_Filing, _Batch)):
             for page in filing.pages:
                 page.shutting_down.connect(self._clear_filing)
             self.bar.tabMoved.connect(self._filed_page_moved)
@@ -615,7 +738,8 @@ class _Spaces(QObject):
             crossed = range(old, new) if old < new else range(new + 1, old + 1)
             for index in crossed:
                 tab = self.tabs.widget(index)
-                if tab not in filing.pages and tab.data.pinned and self.name_of(tab) == filing.destination:
+                if (tab.data.pinned and self.name_of(tab) == filing.destination
+                        and (isinstance(filing, _Batch) or tab not in filing.pages)):
                     self._clear_filing()
                     break
 
@@ -635,6 +759,66 @@ class _Spaces(QObject):
         neighbor = next(islice(group, filing.ordinal, None), None)
         return self._insertion(filing.pages, filing.origin, neighbor)
 
+    def _undo_batch(self, filing):
+        # Resolve the saved gaps against today's survivors. A newer split around
+        # an anchor is indivisible; restoring cannot undo unrelated reorders.
+        groups = {run.origin: [] for run in filing.runs}
+        first, positions = {}, {}
+        found = 0
+        for tab in self.browser.widgets():
+            if tab in filing.pages:
+                found += 1
+            elif not tab.pending_removal:
+                origin = self._group(tab)
+                first.setdefault(origin, tab)
+                if origin in groups:
+                    positions[tab] = len(groups[origin])
+                    groups[origin].append(tab)
+        if found != len(filing.pages):
+            return False
+        ends = {}
+        following = None
+        for origin in chain((_ORDINARY,), reversed(self.names), (None,)):
+            if origin in groups:
+                ends[origin] = following
+            following = first.get(origin, following)
+
+        splits = getattr(self.window, '_zen_splits', None)
+        last_gap = {}
+        self._remember_place()
+        self.changing = True
+        try:
+            for run in filing.runs:
+                siblings = groups[run.origin]
+                gap = min(run.ordinal, len(siblings))
+                after = False
+                for anchor, offset in ((run.following, 0), (run.previous, 1)):
+                    tab = anchor() if anchor is not None else None
+                    if tab in positions and self._group(tab) == run.origin:
+                        gap = positions[tab] + offset
+                        after = bool(offset)
+                        break
+                if (0 < gap < len(siblings) and splits is not None
+                        and splits.partner(siblings[gap - 1]) is siblings[gap]):
+                    gap += 1 if after else -1
+                # Conflicting anchors after manual reorders: keep restored runs
+                # in their original relative order without moving any survivor.
+                gap = max(last_gap.get(run.origin, 0), gap)
+                last_gap[run.origin] = gap
+                for tab in run.pages:
+                    if run.origin is _ORDINARY:
+                        tab.set_pinned(False)  # pin_changed also removes folder membership.
+                    elif run.origin is None:
+                        self.members.pop(tab, None)
+                    else:
+                        self.members[tab] = run.origin
+                self._move_before(run.pages, siblings[gap] if gap < len(siblings) else ends[run.origin])
+        finally:
+            self.changing = False
+        self.refresh_layout()
+        self._changed()
+        return True
+
     def undo_filing(self):
         filing = self._filing
         if filing is None:
@@ -645,6 +829,8 @@ class _Spaces(QObject):
         if isinstance(filing, _BranchEdit):
             self._relocate(filing.destination, filing.origin, filing.ordinal)
             return True
+        if isinstance(filing, _Batch):
+            return self._undo_batch(filing)
         self._remember_place()
         if filing.opened:
             flags = self._focus_folds if filing.temporary else self.names
@@ -731,6 +917,7 @@ class _Spaces(QObject):
         return list(records.values())
 
     def restore(self, data, tabs):
+        self._clear_marks()
         self._clear_filing()
         self._clear_drag()
         ending_focus = self.focus_root is not None
@@ -777,6 +964,9 @@ def _install(window):
     if isinstance(old, _Spaces):
         return
     if old is not None:
+        batch = getattr(old.bar, '_zen_batch', None)
+        if batch is not None:
+            batch.dispose()
         if getattr(old, 'focus_root', None) is not None:
             old.leave_focus()
         if hasattr(old, '_clear_filing'):
@@ -947,7 +1137,7 @@ def space_move(win_id, source: str, dest_parent: str):
 @cmdutils.register()
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 def space_undo(win_id):
-    """Undo this window's last pin/split drop, folder rename, or folder move."""
+    """Undo this window's last batch filing, pin drop, or folder edit."""
     if not _at(win_id).undo_filing():
         raise cmdutils.CommandError('No filing move or folder edit to undo in this window.')
 
