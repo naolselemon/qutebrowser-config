@@ -237,31 +237,33 @@ def exercise():
         home = mark(first)
         seam = view.boundary()
         assert home is not None
+        inlet_strip = (home.x() - 12, seam - 10, 36, 28)
         def pose(distance):
             wheel(title, pixels=seam + distance - home.y() + view.offset)
-            return frame().copy(home.x() - 2, seam - 5, 36, 15)
+            return frame().copy(*inlet_strip)
 
         entering, tucked, gone = (pose(d) for d in (1, -8, -18))
         accent = QColor(window._zen_theme_palette['accent'])
 
-        def thread_x(image):
-            xs = []
+        def thread_center(image):
+            ink = []
             for y in range(image.height()):
                 for x in range(image.width()):
                     pixel = image.pixelColor(x, y)
                     if pixel != gone.pixelColor(x, y) and max(abs(a - b) for a, b in
                             zip(pixel.getRgb()[:3], accent.getRgb()[:3])) < 32:
-                        xs.append(x)
-            assert xs, 'Missing accent thread beside the cabinet lip'
-            return sum(xs) / len(xs)
+                        ink.append((x, y))
+            assert ink, 'The incoming connector vanished before reaching the inlet'
+            return tuple(sum(axis) / len(ink) for axis in zip(*ink))
 
-        assert thread_x(tucked) > thread_x(entering) + 4, 'Connector did not travel sideways'
+        arriving, docking = thread_center(entering), thread_center(tucked)
+        assert docking[1] < arriving[1] - 3, ('Connector did not climb under the header', arriving, docking)
         assert pose(-8) == tucked and pose(1) == entering, 'Thread did not retrace the same painted positions'
         assert mark(loose) == pin and root_title() == title and not changes
         pose(-8)
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Reduced motion was not delivered')
-        assert frame().copy(home.x() - 2, seam - 5, 36, 15) != tucked, 'Disabling motion left the thread on screen'
+        assert frame().copy(*inlet_strip) != tucked, 'Disabling motion left the thread on screen'
         wheel(title, pixels=view.offset - resume)
         before = mark(first)
         wheel(title, angle=120)
@@ -362,6 +364,18 @@ def exercise():
         move(QPoint(bar.width() + 20, seam))  # Compare paper ink, not station hover.
         station_face = frame().copy(12, top + 10, bar.width() - 24, seam - 8 - (top + 10))
         pins_at_home = frame().copy(0, 0, bar.width(), top)
+        # Measure the actual ink between the front edge and connector. Both
+        # words need paper above and below, and room at the outside edges.
+        mid = station_face.width() // 2
+        face_paper = station_face.pixel(mid, 2)
+        track_y = next(y for y in range(3, station_face.height())
+                       if station_face.pixel(mid, y) != face_paper)
+        for xs in (range(mid), range(mid, station_face.width())):
+            glyph_pixels = [(x, y) for y in range(2, track_y - 4) for x in xs
+                            if station_face.pixel(x, y) != face_paper]
+            assert glyph_pixels, 'Missing header label'
+            assert all(6 <= x < station_face.width() - 6 and 6 <= y <= track_y - 7
+                       for x, y in glyph_pixels), 'Header label crowds the paper edge or track'
         # In a four-folder cabinet the count has four separate ink marks
         # opposite the origin station. Sample above/below the connector line.
         def dot_runs(y):
@@ -370,20 +384,22 @@ def exercise():
                         for x in range(station_face.width() // 2, station_face.width())]
             return sum(on and (i == 0 or not occupied[i - 1]) for i, on in enumerate(occupied))
 
-        assert 4 in [dot_runs(y) for y in range(14, station_face.height())], 'Missing station dots below count'
-        # Read the silhouette from actual paper pixels, below the station dots.
-        # A single soft lip slopes down then up, with no second point or notch.
+        assert 4 in [dot_runs(y) for y in range(track_y - 2, track_y + 3)], 'Missing station dots below count'
+        # Find the upward cutout in the paper itself. The travelling thread
+        # should meet its throat rather than slide past an unrelated curve.
         paper = QColor(window._zen_theme_palette['lighter_background']).rgba()
 
         def lip(image):
-            return [next(y for y in range(top + 29, seam + 6) if image.pixel(x, y) != paper)
-                    for x in range(12, bar.width() - 12)]
+            return [next(y for y in range(seam - 10, seam + 6) if image.pixel(x, y) != paper)
+                    for x in range(14, bar.width() - 14)]
 
         edge_profile = lip(frame())
-        deepest = edge_profile.index(max(edge_profile))
-        assert min(edge_profile) < max(edge_profile) and all(
-            0 <= (b - a if i < deepest else a - b) <= 1
-            for i, (a, b) in enumerate(zip(edge_profile, edge_profile[1:]))), edge_profile
+        crest = min(edge_profile)
+        throat = [x + 14 for x, y in enumerate(edge_profile) if y == crest]
+        mouth_x = (throat[0] + throat[-1]) / 2
+        assert max(edge_profile) - crest >= 5 and abs(inlet_strip[0] + docking[0] - mouth_x) < 4, (
+            'Rail and inlet did not meet', mouth_x, docking, inlet_strip)
+        assert all(abs(b - a) <= 2 for a, b in zip(edge_profile, edge_profile[1:])), 'Jagged shoulder'
         positions = [0, *(center + dx for center in centers + regular for dx in (-step, 0, step))]
         outward = {}
         for position in positions:
@@ -516,7 +532,8 @@ def exercise():
             draw = QPainter.drawEllipse
 
             def trace(p, *args):
-                if len(args) == 3 and isinstance(args[0], QPointF):
+                if (len(args) == 3 and isinstance(args[0], QPointF)
+                        and (not p.hasClipping() or p.clipRegion().contains(args[0].toPoint()))):
                     center = p.worldTransform().map(args[0]).toPoint()
                     if view.cabinet_top() <= center.y() < view.boundary():
                         dots.append(center)
@@ -540,6 +557,8 @@ def exercise():
             labels = dict(stations())
             blank = QPoint(bar.width() // 2, view.cabinet_top() + 1)
             click(blank)
+            click(dots[-1] - QPoint(8, 0))  # Bare connector just before the leaf.
+            assert grip.value() == deep, 'Clicking the connector navigated'
             QTest.mousePress(window.windowHandle(), left, pos=bar.mapTo(window, labels[leaf]))
             move(blank)
             QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, blank))

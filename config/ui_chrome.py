@@ -561,12 +561,31 @@ def _draw_folder_icon(painter, x, y, accent, paper, folded):
     painter.restore()
 
 
-def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font):
-    painter.save()
-    font = QFont(small_font)
+def _folder_font(base):
+    font = QFont(base)
     font.setWeight(QFont.Weight.DemiBold)
     font.setPixelSize(12)
-    painter.setFont(font)
+    return font
+
+
+def _folder_badge(line, number, metrics):
+    width = max(16, metrics.horizontalAdvance(number) + 7)
+    compact = line.width() < width + 84
+    return QRect(line.right() - width - (5 if compact else 20), line.center().y() - 8, width, 16), compact
+
+
+def _closed_badge_at(bar, pos, hit=None):
+    hit = hit or _folder_hit(bar, pos)
+    if hit is not None and bar._zen_spaces.is_folded(hit[0]):
+        name, count, line = hit
+        badge, _ = _folder_badge(line, str(count), QFontMetrics(_folder_font(bar.font()), bar))
+        if badge.contains(pos):
+            return name
+
+
+def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font):
+    painter.save()
+    painter.setFont(_folder_font(small_font))
     metrics = painter.fontMetrics()
 
     current = spaces.tabs.currentWidget()
@@ -582,12 +601,11 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
             painter.drawRoundedRect(QRectF(line.adjusted(3, 2, -3, -2)), 5, 5)
         label, depth = spaces.heading_info[name]
         number = str(count)
-        number_width = max(16, metrics.horizontalAdvance(number) + 7)
+        badge, compact = _folder_badge(line, number, metrics)
         # Keep the badge and a readable label even in a deep tree. The whole
         # row remains clickable; neither nesting nor narrow mode shrinks tiles.
-        compact = line.width() < number_width + 84
         text_left = 30 if compact else 36
-        text_right = number_width + (9 if compact else 24)
+        text_right = badge.width() + (9 if compact else 24)
         indent = min(11 * depth, max(0, line.width() - text_left - text_right - 32))
         x = line.left() + (6 if compact else 8) + indent
         cy = line.center().y()
@@ -616,7 +634,6 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
                 chevron.lineTo(x + 6, cy - 2)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(chevron)
-        badge = QRectF(x - number_width - 5, cy - 8, number_width, 16)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(_tint(accent, .10))
         painter.drawRoundedRect(badge, 4, 4)
@@ -639,7 +656,9 @@ def _station_layout(width, count, path, font, headings):
     label_font = QFont(font)
     label_font.setPixelSize(11)
     root_fm, fm = QFontMetrics(root_font), QFontMetrics(label_font)
-    left, right = 14, width - 14
+    # Spend surplus width on the paper margins, not the compact leaf's text.
+    left = min(22, max(14, (width - 88) // 2))
+    right = width - left
     span = max(0, right - left)
     root = 'Spaces'
     root_width = root_fm.horizontalAdvance(root) + 1
@@ -740,6 +759,10 @@ class _StationButton(QToolButton):
 class _StationControls:
     """Pool just the visible stops. Re-layout on route/geometry changes, not animation frames."""
 
+    label_top = 16
+    label_height = 17
+    track_y = 39.5
+
     def __init__(self, view):
         self.view = view
         self.buttons = []
@@ -775,7 +798,9 @@ class _StationControls:
                 name = 'Scroll to ' + (spaces.heading_info[stop.path][0] if stop.path else 'top of rail')
                 button.setAccessibleName(name)
                 button.setAccessibleDescription(stop.path)
-            button.setGeometry(round(stop.x) - 2, view.cabinet_top() + 8, stop.width + 4, 22)
+            hit_top = self.label_top - 2 if stop.label else int(self.track_y) - 4
+            button.setGeometry(round(stop.x) - 2, view.cabinet_top() + hit_top,
+                               stop.width + 4, int(self.track_y) + 5 - hit_top)
             button.show()
         for button in self.buttons[len(stops):]:
             button.hide()
@@ -828,8 +853,11 @@ def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
     p.setPen(QPen(_tint(foreground, .32), .8))
     p.drawLine(QPointF(l, front), QPointF(r, front))
 
-    left = stops[0].x + 4.5
-    right, y = max(left, r - 6), top + 24.5
+    inset = stops[0].x
+    left, right = inset + 4.5, max(inset + 4.5, width - inset)
+    y = top + view.stations.track_y
+    label_top = top + view.stations.label_top
+    label_height = view.stations.label_height
     p.setPen(QPen(_tint(foreground, .44), 1.))
     p.drawLine(QPointF(left - 3, y), QPointF(right, y))
     if not tally:
@@ -841,14 +869,14 @@ def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
         p.setFont(label_font if i else root_font)
         p.setPen(foreground if current or not i else _tint(foreground, .84))
         if label:
-            p.drawText(QRectF(x, front - 1.5, w + 1, 15), align, label)
+            p.drawText(QRectF(x, label_top, w + 1, label_height), align, label)
         p.setPen(QPen(accent, 1.2))
         p.setBrush(accent if current else paper)
         p.drawEllipse(QPointF(min(x + 4.5, right), y), 2.6, 2.6)
     if tally:
         p.setFont(label_font)
         p.setPen(foreground)
-        p.drawText(QRectF(l, front - 1.5, max(0, right - l), 15),
+        p.drawText(QRectF(inset, label_top, right - inset, label_height),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tally)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_tint(accent, .80))
@@ -931,26 +959,33 @@ def _draw_return_card(painter, bar, opt, phase):
     painter.restore()
 
 
-@lru_cache(maxsize=1)
-def _thread_track():
-    path = QPainterPath(QPointF(0, 8))
-    path.cubicTo(0, 3, 1.2, 2.9, 5.2, 1.9)
-    path.cubicTo(13, .1, 22, -6, 34, -6)
+@lru_cache(maxsize=12)
+def _thread_track(dx):
+    # Start on the actual tab spine (which moves when favicons are hidden).
+    # Finish vertically inside the inlet, directly under the Spaces station.
+    path = QPainterPath(QPointF(dx, 10))
+    path.cubicTo(dx, 4, 0, 1, 0, -5)
+    path.lineTo(0, -15)
     return path
 
 
 @lru_cache(maxsize=8)
-def _lip_paths(width):
-    """One stationary paper edge. The card and its thread move, not the lip."""
+def _lip_paths(width, port):
+    """Two shoulders rise to one rounded throat; no points or moving silhouette."""
     l, r = 7.5, width - 7.5
-    span, mid = r - l, width / 2
-    corner = min(7., span / 6)
-    rim = QPainterPath(QPointF(l, -7))
-    rim.cubicTo(l, -4, l + .4 * corner, -2.5, l + corner, -2.3)
-    rim.cubicTo(l + .24 * span, -1.3, mid - .18 * span, .75, mid, .75)
-    rim.cubicTo(mid + .18 * span, .75, r - .24 * span, -1.3, r - corner, -2.3)
-    rim.cubicTo(r - .4 * corner, -2.5, r, -4, r, -7)
+    corner = min(5., (r - l) / 8)
+    a, b = max(l + corner, port - 16), min(r - corner, port + 23)
+    rise = min(7.5, (port - a) * .76, (b - port) * .76)
+    rim = QPainterPath(QPointF(l, -5))
+    rim.quadTo(l, 0, l + corner, 0)
+    rim.lineTo(a, 0)
+    rim.cubicTo(a + (port - a) * .61, 0, port - (port - a) * .32, -rise, port, -rise)
+    rim.cubicTo(port + (b - port) * .32, -rise, b - (b - port) * .61, 0, b, 0)
+    rim.lineTo(r - corner, 0)
+    rim.quadTo(r, 0, r, -5)
     face = QPainterPath(rim)
+    face.lineTo(r, -9)
+    face.lineTo(l, -9)
     face.closeSubpath()
     opening = QPainterPath(rim)
     opening.lineTo(r, 24)
@@ -960,19 +995,25 @@ def _lip_paths(width):
 
 
 @lru_cache(maxsize=8)
-def _lip_shadow(background):
+def _inlet_ink(background, foreground, accent, port):
+    shadow = QLinearGradient(0, -6, 0, 4.5)
     shade = QColor(background).darker(145)
-    shadow = QLinearGradient(0, -2.5, 0, 4.5)
     shadow.setColorAt(0, _tint(shade, .46))
-    shadow.setColorAt(.55, _tint(shade, .18))
+    shadow.setColorAt(.62, _tint(shade, .18))
     shadow.setColorAt(1, _tint(shade, 0))
-    return shadow
+    glint = QLinearGradient(port - 14, 0, port + 14, 0)
+    edge = _tint(QColor(foreground), .33)
+    glint.setColorAt(0, edge)
+    glint.setColorAt(.5, _tint(QColor(accent), .86))
+    glint.setColorAt(1, edge)
+    return shadow, QPen(glint, 1.)
 
 
-def _draw_return(painter, bar, spaces, view, accent, foreground, animated):
+def _draw_return(painter, bar, spaces, view, accent, animated):
     width = bar.width()
-    if width <= 15:
-        return  # The hovering rail can briefly be narrower than its two margins.
+    stations = view.stations
+    if width <= 15 or stations is None or not stations.face:
+        return
     boundary = view.boundary()
     x, phase, height = 0., 0., 0
     if animated:
@@ -990,30 +1031,35 @@ def _draw_return(painter, bar, spaces, view, accent, foreground, animated):
                 node = _rail_node_at(bar, index)
                 if node is not None:
                     x, phase, height = node.x(), _return_phase(rect, boundary), rect.height()
-    rim, face, opening = _lip_paths(width)
+    # Anchor the receiver to the fixed origin dot, not the scrolled row. Its
+    # sides still fit when the rail retracts or the text gives way to dots.
+    inset = 7.5 + min(5., (width - 15) / 8)
+    port = max(inset, min(stations.face[2][0].x + 4.5, width - inset))
+    rim, face, opening = _lip_paths(width, port)
     paper = MainWindow._zen_theme_palette
+    shadow, rim_pen = _inlet_ink(paper['background'], paper['foreground'], paper['accent'], port)
     painter.save()
     painter.translate(0, boundary)
     painter.fillPath(face, QColor(paper['lighter_background']))
     painter.save()
     painter.setClipPath(opening, Qt.ClipOperation.IntersectClip)
-    painter.fillRect(QRectF(7.5, -7, width - 15, 7), QColor(paper['background']))
-    painter.fillRect(QRectF(7.5, -7, width - 15, 11.5), _lip_shadow(paper['background']))
+    painter.fillRect(QRectF(7.5, -9, width - 15, 9), QColor(paper['background']))
+    painter.fillRect(QRectF(7.5, -9, width - 15, 13.5), shadow)
     if 0 < phase < 1:
         u = max(0., min(1., (phase - .24) / .76))
-        painter.translate(x, 0)
+        painter.translate(port, 0)
         turn = _smooth(u * 4)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if turn < 1:
             ink = _smooth(phase / .32) * (1 - turn)
-            center = QPointF(0, (.5 - phase) * height + min(9., height * .26) * .94 * _smooth(phase))
+            center = QPointF(x - port, (.5 - phase) * height + min(9., height * .26) * .94 * _smooth(phase))
             painter.setPen(QPen(_tint(accent, ink), 1.35))
             painter.drawEllipse(center, 8 - 4 * _smooth(phase / .38), 7 - 6 * _smooth(phase / .38))
         if u:
             # The same opening that reveals the card masks the travelling thread.
-            track = _thread_track()
+            track = _thread_track(x - port)
             tail = u - (.09 + .18 * turn)
-            start = track.pointAtPercent(tail) if tail >= 0 else QPointF(0, 8 - 24 * tail)
+            start = track.pointAtPercent(tail) if tail >= 0 else QPointF(x - port, 10 - 24 * tail)
             thread = QPainterPath(start)
             thread.quadTo(track.pointAtPercent(max(0., (tail + u) / 2)), track.pointAtPercent(u))
             painter.setPen(QPen(_tint(accent, min(1., turn * 1.4)), 1.65,
@@ -1021,7 +1067,7 @@ def _draw_return(painter, bar, spaces, view, accent, foreground, animated):
             painter.drawPath(thread)
     painter.restore()
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(QPen(_tint(foreground, .34), .8))
+    painter.setPen(rim_pen)
     painter.drawPath(rim)
     painter.restore()
 
@@ -1113,7 +1159,7 @@ def _paint_tabs(bar, event):
                      *view.loose_range(), view.loose_shift())
     if cabinet_visible and region.intersects(QRect(0, view.fold_top(), bar.width(), boundary + 24 - view.fold_top())):
         painter.setClipRegion(region)
-        _draw_return(painter, bar, spaces, view, accent, foreground, animated)
+        _draw_return(painter, bar, spaces, view, accent, animated)
     painter.end()
 
 
@@ -1188,6 +1234,8 @@ def _set_rail_icon(tabs, index, icon):
     bar = tabs.tab_bar()
     if bar.vertical and 0 <= index < bar.count():
         bar.update(_rail_row(bar, index))
+        if (peek := getattr(bar, '_zen_tab_peek', None)) is not None:
+            peek.folder_changed(index)
 
 
 def _set_rail_data(bar, index, key, value):
@@ -1195,6 +1243,8 @@ def _set_rail_data(bar, index, key, value):
     view = _viewport(bar)
     if view and key in ('page-title', 'indicator-color'):
         bar.update(_rail_row(bar, index))
+        if key == 'page-title' and (peek := getattr(bar, '_zen_tab_peek', None)) is not None:
+            peek.folder_changed(index)
         if key == 'page-title' and index == bar.currentIndex() and view._direction:
             view._sync_compass(force=True)
 
@@ -1903,6 +1953,19 @@ def _peek_location(tab):
     return 'Browser page' if url.scheme() else 'No address'
 
 
+class _PeekInterrupt(QObject):
+    """Observe input before qutebrowser or a drag control consumes it; never accept it."""
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if (kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                     QEvent.Type.Wheel, QEvent.Type.DragEnter)
+                or (kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                    and event.key() == Qt.Key.Key_Escape)):
+            self.parent()._dismiss()
+        return False
+
+
 class _TabPeek(QWidget):
     """Render tab metadata beside the hovered row without activating it."""
 
@@ -1919,13 +1982,18 @@ class _TabPeek(QWidget):
         self._tabs = tabs
         self._bar = tabs.tab_bar()
         self._target = None
+        self._folder = None
+        self._interrupt = _PeekInterrupt(self)
+        self._refresh = QTimer(self)
+        self._refresh.setSingleShot(True)
+        self._refresh.timeout.connect(self._reveal)
         self._delay = QTimer(self)
         self._delay.setSingleShot(True)
         self._delay.setInterval(440)
         self._delay.timeout.connect(self._reveal)
         self._bar.installEventFilter(self)
         self._bar.currentChanged.connect(self._dismiss)
-        self._bar.tabMoved.connect(self._dismiss)
+        self._bar.tabMoved.connect(self._tab_moved)
         self._hover_cell = QRect()
         window.installEventFilter(self)
         self.hide()
@@ -1944,8 +2012,23 @@ class _TabPeek(QWidget):
 
     def _dismiss(self):
         self._delay.stop()
+        self._refresh.stop()
+        if self._folder is not None:
+            QGuiApplication.instance().removeEventFilter(self._interrupt)
+            self._folder = None
         self._target = None
         self.hide()
+
+    def _tab_moved(self):
+        # A tab peek follows a particular slot. A folder follows its name;
+        # the regroup after this native move publishes its new first rows.
+        if self._folder is None:
+            self._dismiss()
+
+    def folder_changed(self, index=None):
+        if self._folder is not None and self.isVisible() and not self._refresh.isActive():
+            if index is None or index in self._bar._zen_spaces.peek_rows.get(self._folder, ()):
+                self._refresh.start(0)
 
     def eventFilter(self, watched, event):
         kind = event.type()
@@ -1959,24 +2042,35 @@ class _TabPeek(QWidget):
                 return False
             elif kind in (QEvent.Type.HoverEnter, QEvent.Type.HoverMove):
                 self._pos = event.position().toPoint()
-                enabled = qconfig.get('tabs.tooltips') and not self._bar.drag_in_progress
+                enabled = (qconfig.get('tabs.tooltips') and not self._bar.drag_in_progress
+                           and not QGuiApplication.mouseButtons())
                 index = _rail_index(self._bar, self._pos)
                 cell = _rail_row(self._bar, index) if index >= 0 else QRect()
                 self._set_hover_cell(cell)
                 tab = self._tabs.widget(index) if enabled and index >= 0 else None
-                if tab is not self._target:
+                folder = _closed_badge_at(self._bar, self._pos) if enabled and index < 0 else None
+                if tab is not self._target or folder != self._folder:
                     self._dismiss()
                     self._target = tab
-                    if tab is not None:
+                    if folder is not None:
+                        self._folder = folder
+                        self._scroll_at_hover = _viewport(self._bar).offset
+                        QGuiApplication.instance().installEventFilter(self._interrupt)
+                        if QToolTip.isVisible():
+                            QToolTip.hideText()
+                    if tab is not None or folder is not None:
                         self._delay.start()
             elif kind == QEvent.Type.ToolTip:
                 # A folder shows its command path; a tab uses the custom peek.
                 if qconfig.get('tabs.tooltips') and not self._bar.drag_in_progress:
                     hit = _folder_hit(self._bar, event.pos())
-                    if hit is not None:
+                    if hit is not None and _closed_badge_at(self._bar, event.pos(), hit) is None:
                         name, _, rect = hit
                         QToolTip.showText(event.globalPos(), '<qt>' + escape(name) + '</qt>', self._bar, rect)
                 return True
+            elif kind == QEvent.Type.Paint and self._folder is not None:
+                if _viewport(self._bar).offset != self._scroll_at_hover:
+                    self._dismiss()
             elif kind == QEvent.Type.Paint and self.isVisible():
                 if self._target is not self._tab_at(self._pos):
                     self._dismiss()
@@ -1988,25 +2082,68 @@ class _TabPeek(QWidget):
         return False
 
     def _reveal(self):
-        tab = self._target
-        if (tab is None or tab.pending_removal or not self._bar.isVisible() or not self._bar.vertical
-                or not qconfig.get('tabs.tooltips') or tab is not self._tab_at(self._pos)):
+        if (not self._bar.isVisible() or not self._bar.vertical or self._bar.drag_in_progress
+                or not qconfig.get('tabs.tooltips')):
             self._dismiss()
             return
-
-        index = self._tabs.indexOf(tab)
-        self._location = _peek_location(tab)
-        self._sleeping = _tab_is_sleeping(tab)
-        title = ' '.join(self._tabs.page_title(index).split()) or 'Untitled tab'
-        self.setAccessibleName(title)
-        self._set_description()
-
         area = self._window.rect().adjusted(9, 9, -9, -9)
         bar = QRect(self._bar.mapTo(self._window, QPoint()), self._bar.size())
         on_right = self._tabs.tabPosition() == QTabWidget.TabPosition.East
         edge = bar.left() - 12 if on_right else bar.right() + 13
         room = edge - area.left() if on_right else area.right() - edge + 1
         width = min(326, room if room >= 208 else area.width())
+        if self._folder is not None:
+            if (_closed_badge_at(self._bar, self._pos) != self._folder
+                    or _viewport(self._bar).offset != self._scroll_at_hover
+                    or width < 100 or area.height() < 66):
+                self._dismiss()
+                return
+            height = self._prepare_folder(area.height())
+            center = self._pos.y()
+        else:
+            tab = self._target
+            if tab is None or tab.pending_removal or tab is not self._tab_at(self._pos):
+                self._dismiss()
+                return
+            index = self._tabs.indexOf(tab)
+            center = _rail_row(self._bar, index).center().y()
+            self._location = _peek_location(tab)
+            self._sleeping = _tab_is_sleeping(tab)
+            title = ' '.join(self._tabs.page_title(index).split()) or 'Untitled tab'
+            self.setAccessibleName(title)
+            self._set_description()
+            height = self._prepare_title(title, width, area)
+            if not height:
+                return
+        x = edge - width if on_right else edge
+        y = bar.top() + center - height // 2
+        self.setGeometry(max(area.left(), min(x, area.right() - width + 1)),
+                         max(area.top(), min(y, area.bottom() - height + 1)), width, height)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def _prepare_folder(self, available):
+        spaces = self._bar._zen_spaces
+        count = spaces.counts[self._folder]
+        self._label = spaces.heading_info[self._folder][0]
+        indices = spaces.peek_rows.get(self._folder, ())
+        capacity = (available - 42) // 24
+        limit = min(len(indices), capacity - (count > capacity))
+        rows = []
+        for n in range(limit):
+            index = indices[n]
+            tab = self._tabs.widget(index)
+            if tab is not None and not tab.pending_removal:
+                title = ' '.join(self._tabs.page_title(index).split()) or 'Untitled tab'
+                rows.append((title, _tab_logo(tab, self._tabs.tabIcon(index))))
+        self._rows = rows
+        self._footer = f'+{count - len(rows)} more' if count > len(rows) else ('' if count else 'No tabs yet')
+        self.setAccessibleName(self._label)
+        self.setAccessibleDescription('\n'.join([*(title for title, _ in rows), self._footer]).rstrip())
+        return 42 + 24 * (len(rows) + bool(self._footer))
+
+    def _prepare_title(self, title, width, area):
         title_limit = area.height() - self._TITLE_TOP - 12
         if width < 100 or title_limit < 25:
             return
@@ -2029,13 +2166,7 @@ class _TabPeek(QWidget):
         layout.endLayout()
         self._title = layout
 
-        height = round(min(y, title_limit)) + self._TITLE_TOP + 12
-        x = edge - width if on_right else edge
-        y = bar.top() + _rail_row(self._bar, index).center().y() - height // 2
-        self.setGeometry(max(area.left(), min(x, area.right() - width + 1)),
-                         max(area.top(), min(y, area.bottom() - height + 1)), width, height)
-        self.show()
-        self.raise_()
+        return round(min(y, title_limit)) + self._TITLE_TOP + 12
 
     def _set_description(self):
         state = 'Sleeping' if self._sleeping else 'Awake'
@@ -2048,6 +2179,30 @@ class _TabPeek(QWidget):
             self._set_description()
             self.update()
 
+    def _paint_folder(self, p, foreground, accent):
+        align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+        def text(value, x, y, height):
+            rect = QRect(x, y, self.width() - self._PAD - x, height)
+            p.drawText(rect, align, p.fontMetrics().elidedText(value, Qt.TextElideMode.ElideRight, rect.width()))
+
+        p.setFont(_folder_font(self._bar.font()))
+        p.setPen(foreground)
+        _draw_folder_icon(p, self._PAD, 12, accent, foreground, True)
+        text(self._label, self._PAD + 23, 6, 24)
+        p.setPen(QPen(_tint(accent, .25)))
+        p.drawLine(self._PAD, 33, self.width() - self._PAD, 33)
+        p.setFont(self._bar.font())
+        p.setPen(foreground)
+        y = 37
+        for title, icon in self._rows:
+            icon.paint(p, QRect(self._PAD, y + 4, 16, 16))
+            text(title, self._PAD + 24, y, 24)
+            y += 24
+        if self._footer:
+            p.setPen(accent)
+            text(self._footer, self._PAD, y, 24)
+
     def paintEvent(self, _event):
         palette = MainWindow._zen_theme_palette
         foreground = QColor(palette['foreground'])
@@ -2057,6 +2212,10 @@ class _TabPeek(QWidget):
         p.setBrush(QColor(palette['lighter_background']))
         p.setPen(QPen(_tint(accent, 0.48)))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        if self._folder is not None:
+            self._paint_folder(p, foreground, accent)
+            p.end()
+            return
 
         font = QFont(self._bar.font())
         font.setPixelSize(11)
@@ -2093,7 +2252,7 @@ class _TabPeek(QWidget):
         self._bar.removeEventFilter(self)
         self._window.removeEventFilter(self)
         self._bar.currentChanged.disconnect(self._dismiss)
-        self._bar.tabMoved.disconnect(self._dismiss)
+        self._bar.tabMoved.disconnect(self._tab_moved)
         self.deleteLater()
 
 
@@ -2264,6 +2423,7 @@ def _retheme(window):
     bar = window.tabbed_browser.widget.tab_bar()
     bar.update()
     bar._zen_tab_peek.update()
+    bar._zen_tab_peek.folder_changed()
     bar._zen_rail_drop_guide.update()
     for bar in (window.tabbed_browser.widget.tabBar(), window.status):
         shadow = bar._zen_edge_shadow

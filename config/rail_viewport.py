@@ -16,9 +16,9 @@ from qutebrowser.qt.widgets import (
 
 _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER = (
     MainWindow._zen_rail_metrics
-) = (6, 17, 9, 41, 42, 31)
+) = (6, 17, 9, 41, 60, 31)
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
-_TITLE_END = 37  # Cabinet inset (5.5) + underline offset (30) + line thickness.
+_TITLE_END = _SPACES_HEADER - 5  # Leave a paper gutter before the first scrolling heading.
 _PAGER_HEIGHT = 22
 
 
