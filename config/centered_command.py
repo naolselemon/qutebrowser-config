@@ -147,6 +147,10 @@ class _TabResult:
     branch: str | None = None
 
 
+# Other native completion models can use the same two-line result renderer.
+MainWindow._zen_tab_result = _TabResult
+
+
 def _tab_location(url):
     if url.isLocalFile():
         return f'Local file  ·  {url.fileName()}' if url.fileName() else 'Local file'
@@ -1323,7 +1327,7 @@ def _install(window):
         _install_deck_style(window._completion)
         _install_find_lens(panel)
         window._completion.set_pattern = CenteredCommandBar._set_completion_pattern.__get__(panel)
-        if panel._active and window.status.cmd.text().startswith((':tab-select ', ':recently-closed ', ':trail ')):
+        if panel._active and window.status.cmd.text().startswith((':tab-select ', ':recently-closed ', ':trail ', ':tab-split ')):
             completer = window._completion.findChild(Completer)
             completer._last_before_cursor = None
             completer._timer.start(0)

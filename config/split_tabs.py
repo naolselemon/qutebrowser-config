@@ -1,5 +1,6 @@
 """Show two real qutebrowser tabs side by side without transplanting either page."""
 
+import re
 from functools import wraps
 from itertools import chain
 
@@ -7,7 +8,7 @@ from qutebrowser.api import cmdutils
 from qutebrowser.config import config as qconfig
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects, sessions
-from qutebrowser.qt.core import QEvent, QObject, QRect, Qt, QTimer
+from qutebrowser.qt.core import QEvent, QObject, QRect, Qt, QTimer, QUrl
 from qutebrowser.qt.gui import QColor, QPainter
 from qutebrowser.qt.widgets import QApplication, QWidget
 from qutebrowser.utils import objreg
@@ -455,15 +456,94 @@ def _retheme(window):
         control.chrome.update()
 
 
+def _split_model(window, *, render):
+    from qutebrowser.completion.models import completionmodel, listcategory
+
+    control = window._zen_splits
+    tabs = control.tabs
+    source = tabs.currentWidget()
+    rows, results = [], {}
+    empty = 'No other tab in this pin group or Space'
+    if source is not None and source in control.by_tab:
+        empty = 'Already split · use :split-separate first'
+    elif source is not None and not source.pending_removal:
+        folder = window._zen_spaces.name_of(source) if source.data.pinned else None
+        group = folder or ('Loose pins' if source.data.pinned else 'Unpinned tabs')
+        for index in range(tabs.count()):
+            tab = tabs.widget(index)
+            if (tab is source or tab.pending_removal or tab in control.by_tab
+                    or not control._compatible(source, tab)):
+                continue
+            # Read saved metadata without waking lazy tabs or querying WebEngine for an icon.
+            url = window._zen_tab_restore_url(tab)
+            if url is None:
+                url = tab.url()
+            address = url.toDisplayString(QUrl.UrlFormattingOption.RemoveUserInfo)
+            title = tabs.page_title(index) or url.fileName() or url.host() or 'Untitled tab'
+            key = f'@tab/{tab.tab_id}'
+            rows.append((key, f'{index + 1} {title} {group} {address}'))
+            if render:
+                results[key] = window._zen_tab_result(
+                    title, f'{group}  ·  {address}' if address else group,
+                    window._zen_tab_logo(tab, tabs.tabIcon(index)), window._zen_tab_is_sleeping(tab),
+                    badges=(f'#{index + 1}',))
+    model = completionmodel.CompletionModel(column_widths=(100,))
+    label = 'Split to the right'
+    category = listcategory.ListCategory(label, rows, sort=False)
+    category.setFilterKeyColumn(1)  # The action token is not searchable page metadata.
+    model.add_category(category)
+    if render:
+        model._zen_tab_results = results
+        model._zen_picker_labels = (label, empty, 'No matching split partners' if rows else empty)
+    return model
+
+
+def _split_completion(*, info):
+    return _split_model(objreg.window_registry[info.win_id], render=True)
+
+
 for _name in ('tab-split', 'split-focus', 'split-separate'):
     objects.commands.pop(_name, None)
 
 
-@cmdutils.register(name='tab-split')
+@cmdutils.register(name='tab-split', maxsplit=0, no_cmd_split=True, no_replace_variables=True)
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
-def tab_split(win_id, tab_number: int = None):
-    """Pair this page with another tab by native 1-based position, or the nearest eligible one."""
-    objreg.window_registry[win_id]._zen_splits.split(tab_number)
+@cmdutils.argument('query', completion=_split_completion)
+def tab_split(win_id, query=''):
+    """Split with a neighbor, a numbered tab, or a tab matching a title, address or folder."""
+    window = objreg.window_registry[win_id]
+    control = window._zen_splits
+    query = query.strip()
+    if not query:
+        return control.split(None)
+    try:
+        number = int(query)
+    except ValueError:
+        pass
+    else:
+        return control.split(number)
+
+    # Completions insert a native tab ID, not a mutable position or page title.
+    match = re.fullmatch(r'@tab/([0-9]{1,20})', query)
+    if match is None:
+        model = _split_model(window, render=False)
+        model.set_pattern(query)
+        count = model.count()
+        if not count:
+            if control.tabs.currentWidget() in control.by_tab:
+                raise cmdutils.CommandError('This tab is already split. Use :split-separate first.')
+            raise cmdutils.CommandError('No eligible tab matches that name, address or folder.')
+        if count > 1:
+            window.status.cmd.cmd_set_text(':tab-split ' + query)
+            return
+        tab_id = int(model.first_item().data().split('/')[1])
+    else:
+        tab_id = int(match[1])
+    tab = objreg.get('tab-registry', scope='window', window=win_id).get(tab_id)
+    index = control.tabs.indexOf(tab) if tab is not None else -1
+    if index < 0:
+        raise cmdutils.CommandError('That split partner is no longer in this window.')
+    control.split(index + 1)
 
 
 @cmdutils.register(name='split-focus')
