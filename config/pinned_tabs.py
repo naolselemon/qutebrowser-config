@@ -6,13 +6,14 @@ from pathlib import Path
 import sqlite3
 
 from qutebrowser.api import cmdutils
+from qutebrowser.browser import browsertab
 from qutebrowser.browser.browsertab import AbstractTab
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects, sessions
 from qutebrowser.qt.core import QBuffer, QEvent, QIODevice, QObject, QTimer, Qt, QUrl
 from qutebrowser.qt.gui import QIcon, QPixmap
 from qutebrowser.qt.webenginecore import QWebEnginePage
-from qutebrowser.utils import message, objreg
+from qutebrowser.utils import message, objreg, usertypes
 
 
 IDLE_MS = 30 * 60 * 1000
@@ -92,6 +93,26 @@ def _cached_site_png(profile, url):
     except sqlite3.OperationalError:
         # Optional Chromium-owned cache may be locked or use a different schema.
         return None
+
+
+def _watch_favicon(tab, initial):
+    # Qt WebEngine's icon() can dereference a missing favicon driver even on
+    # an active tab. Qt already delivers the QIcon; keep it before forwarding
+    # iconChanged to qute, whose listeners synchronously call tab.icon().
+    data = tab.data
+    data._pinned_favicon = initial
+    tab.icon = partial(getattr, data, '_pinned_favicon')
+    changed = tab._widget.iconChanged
+    changed.disconnect(tab.icon_changed)
+    changed.connect(partial(setattr, data, '_pinned_favicon'))
+    changed.connect(tab.icon_changed)
+
+
+def _create_tab(*args, **kwargs):
+    tab = _create_tab._pinned_original(*args, **kwargs)
+    if tab.backend is usertypes.Backend.QtWebEngine:
+        _watch_favicon(tab, QIcon())
+    return tab
 
 
 def _restore_tab_icon(tab):
@@ -261,6 +282,11 @@ class _PinnedTabs(QObject):
         self._group()
 
     def _watch_tab(self, tab, _index=None):
+        if tab.backend is usertypes.Backend.QtWebEngine and not hasattr(tab.data, '_pinned_favicon'):
+            # First :config-source in an already running browser: seed from
+            # the displayed icon, never from WebEngine.
+            tabs = self.browser.widget
+            _watch_favicon(tab, tabs.tabIcon(tabs.indexOf(tab)))
         _restore_tab_icon(tab)  # Also hydrate tabs already asleep across :config-source.
         if hasattr(tab, '_zen_discarded'):
             return
@@ -438,6 +464,7 @@ def pinned_tabs_status(win_id):
 
 
 for _owner, _name, _method in (
+    (browsertab, 'create', _create_tab),
     (sessions.SessionManager, '_load_window', _load_window),
     (sessions.SessionManager, '_load_tab', _load_tab),
     (sessions.SessionManager, '_save_tab', _save_tab),
