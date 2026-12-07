@@ -23,6 +23,7 @@ __pycache__/
 !/config/ui_downloads.py
 !/config/ui_motion.py
 !/config/ui_status.py
+!/config/reload_ring.py
 !/config/ui_toasts.py
 !/config/web_theme.py
 !/config/website.css
