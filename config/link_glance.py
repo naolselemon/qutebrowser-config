@@ -6,7 +6,7 @@ from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
 from qutebrowser.qt.core import QEvent, QObject, Qt
 from qutebrowser.qt.widgets import QApplication
-from qutebrowser.utils import objreg, usertypes
+from qutebrowser.utils import message, objreg, usertypes
 
 
 class _Glance(QObject):
@@ -55,7 +55,7 @@ class _Glance(QObject):
         self.open(context.tab, url)
 
     def open(self, source, url):
-        panel = self.window._zen_glance_panel(self.window, self.dismiss, self.keep)
+        panel = self.window._zen_glance_panel(self.window, self.dismiss, self.keep, self.split)
         page = self.window._zen_glance_page(self.window, source, panel)
         self.source, self.panel, self.page = source, panel, page
         panel.mount(page.tab)
@@ -85,11 +85,17 @@ class _Glance(QObject):
             return self._native_key(event)
         key = event.key()
         mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-        close = key == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.NoModifier
-        keep = key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods == Qt.KeyboardModifier.ControlModifier
-        if close or keep:
+        action = None
+        if key == Qt.Key.Key_Escape and mods == Qt.KeyboardModifier.NoModifier:
+            action = self.dismiss
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if mods == Qt.KeyboardModifier.ControlModifier:
+                action = self.keep
+            elif mods == Qt.KeyboardModifier.AltModifier:
+                action = self.split
+        if action is not None:
             if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-                (self.keep if keep else self.dismiss)()
+                action()
             event.accept()
             return True
         if focus is self.panel or (focus is not None and self.panel.isAncestorOf(focus)):
@@ -104,7 +110,7 @@ class _Glance(QObject):
         if self.page is not None and tab is not self.source:
             self.cancel()
 
-    def _release(self):
+    def _release(self, *, focus_stack=True):
         source, panel, page = self.source, self.panel, self.page
         self.source = self.panel = self.page = None
         self.manager.handle_event = self._native_key
@@ -113,6 +119,13 @@ class _Glance(QObject):
         source.shutting_down.disconnect(self.cancel)
         source.url_changed.disconnect(self.cancel)
         source.load_started.disconnect(self.cancel)
+        if focus_stack:
+            # Hiding a focused WebEngine view makes Qt tab forward. That can
+            # focus a source input and scroll it into view, or switch split
+            # panes. Park focus until dismiss/keep/split sets its destination.
+            focus = QApplication.focusWidget()
+            if focus is panel or (focus is not None and panel.isAncestorOf(focus)):
+                panel.parentWidget().setFocus(Qt.FocusReason.OtherFocusReason)
         panel.unmount()
         panel.hide()
         panel.deleteLater()
@@ -120,7 +133,7 @@ class _Glance(QObject):
 
     def cancel(self, *_):
         if self.page is not None:
-            _, page = self._release()
+            _, page = self._release(focus_stack=False)
             page.discard()
 
     def dismiss(self):
@@ -138,6 +151,16 @@ class _Glance(QObject):
             return
         _, page = self._release()
         page.promote().setFocus()
+
+    def split(self):
+        if self.page is None:
+            return
+        if self.window._zen_splits.partner(self.source) is not None:
+            message.warning('Source is already split. Dismiss Glance and use :split-separate first, '
+                            'or keep the preview as a tab with Ctrl+Enter.')
+            return
+        source, page = self._release()
+        page.promote(split_source=source).setFocus()
 
     def detach(self):
         self.dismiss()
@@ -168,7 +191,7 @@ objects.commands.pop('glance', None)
 @cmdutils.register(name='glance', modes=[usertypes.KeyMode.normal])
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 def glance(win_id):
-    """Choose a link to preview. Esc dismisses; Ctrl+Enter keeps it as a tab."""
+    """Preview a link. Esc dismisses; Ctrl+Enter keeps a tab; Alt+Enter splits right."""
     window = objreg.window_registry[win_id]
     if getattr(window, '_zen_glance', None) is None:
         window._zen_glance = _Glance(window)

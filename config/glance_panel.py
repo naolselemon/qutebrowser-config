@@ -89,7 +89,7 @@ class _Action(QPushButton):
 
 
 class _GlancePanel(QFrame):
-    def __init__(self, window, dismiss_callback, keep_callback):
+    def __init__(self, window, dismiss_callback, keep_callback, split_callback):
         # This is a floating child of the page stack, NOT one of its pages.
         # Its coordinates follow rail/statusbar moves without a window filter.
         area = window.tabbed_browser.widget.findChild(
@@ -142,8 +142,10 @@ class _GlancePanel(QFrame):
         self._actions.setSpacing(6)
         self._dismiss = _Action(footer, 'Esc', 'Dismiss', key_font, dismiss_callback)
         self._keep = _Action(footer, 'Ctrl+Enter', 'Keep as tab', key_font, keep_callback)
+        self._split = _Action(footer, 'Alt+Enter', 'Split right', key_font, split_callback)
         self._actions.addWidget(self._dismiss)
         self._actions.addWidget(self._keep)
+        self._actions.addWidget(self._split)
         layout.addWidget(footer)
         self.refresh_theme()
         self.set_location(QUrl())
@@ -201,7 +203,7 @@ class _GlancePanel(QFrame):
         # ultrawides. At ordinary sizes these are the demo's 68% proportions.
         width = min(1040, w - max(2 * gap, w // 12), max(420, round(w * .68)))
         height = min(960, h - 2 * gap)
-        inline = self._dismiss.sizeHint().width() + self._keep.sizeHint().width() + 26
+        inline = sum(button.sizeHint().width() for button in (self._dismiss, self._keep, self._split)) + 28
         self._actions.setDirection(QBoxLayout.Direction.LeftToRight if width >= inline
                                    else QBoxLayout.Direction.TopToBottom)
         self.setGeometry(area.right() + 1 - gap - width, area.y() + (h - height) // 2,
