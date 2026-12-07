@@ -274,6 +274,16 @@ class _RailViewport(QObject):
         self._motion.setTimerType(Qt.TimerType.PreciseTimer)
         self._motion.setInterval(16)
         self._motion.timeout.connect(self._advance)
+        self.inlet_activity = 0.
+        self._inlet_hold = QTimer(self)
+        self._inlet_hold.setSingleShot(True)
+        self._inlet_hold.setInterval(100)  # Bridge the gaps between wheel or trackpad samples.
+        self._inlet_close = QVariantAnimation(self)
+        self._inlet_close.setStartValue(1.)
+        self._inlet_close.setEndValue(0.)
+        self._inlet_close.setDuration(120)
+        self._inlet_close.valueChanged.connect(self._settle_inlet)
+        self._inlet_hold.timeout.connect(self._inlet_close.start)
         self._layout = QTimer(self)
         self._layout.setSingleShot(True)
         self._layout.timeout.connect(self.refresh_layout)
@@ -678,6 +688,16 @@ class _RailViewport(QObject):
                 return
             (self._glide_to if glide else self._jump)(value)
 
+    def _settle_inlet(self, activity):
+        self.inlet_activity = activity
+        top = self.fold_top()
+        self.bar.update(0, top, self.bar.width(), self._boundary + 24 - top)
+
+    def _stop_inlet(self):
+        self._inlet_hold.stop()
+        self._inlet_close.stop()
+        self.inlet_activity = 0.
+
     def _move(self, value):
         self._position = value
         offset = round(value)
@@ -691,6 +711,14 @@ class _RailViewport(QObject):
             top = self._boundary
             if spaces is not None and spaces.names:
                 top = self._cabinet if changed else self.fold_top()
+                # All input paths meet here, after rounding and clamping. A held
+                # thumb, empty wheel phase or unchanged layout is not movement.
+                if self.stack_depth % 1:
+                    self._inlet_close.stop()
+                    self.inlet_activity = 1.
+                    self._inlet_hold.start()
+                elif self.inlet_activity:
+                    self._stop_inlet()
             self.bar.update(0, top, self.bar.width(), max(0, self.bar.height() - top))
 
     def _jump(self, value):
@@ -719,6 +747,7 @@ class _RailViewport(QObject):
     def _motion_changed(self, enabled):
         if not enabled:
             self._jump(self._target)
+            self._stop_inlet()
             if self._handle is not None and self._handle._fade.state() == QVariantAnimation.State.Running:
                 self._handle._fade.stop()
                 self._handle._ink(0.0)
@@ -765,11 +794,13 @@ class _RailViewport(QObject):
                 self._layout.start(0)
             elif kind == QEvent.Type.Hide:
                 self._jump(self._target)
+                self._stop_inlet()
         return False
 
     def dispose(self):
         self._layout.stop()
         self._motion.stop()
+        self._stop_inlet()
         if self.stations is not None:
             self.stations.dispose()
         self.bar.removeEventFilter(self)
