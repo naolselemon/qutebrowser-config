@@ -102,6 +102,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | Keys or command | Action |
 | :--- | :--- |
 | <kbd>,</kbd> <kbd>v</kbd> · `:tab-split` | Split with a neighboring tab. Use `:tab-split 4` to choose window tab 4. |
+| <kbd>,</kbd> <kbd>Shift</kbd>+<kbd>V</kbd> · `:tab-split name` | Find a partner by title, address, or folder path. A unique match opens on the right; for multiple matches, choose with <kbd>Tab</kbd>, then <kbd>Enter</kbd>. |
 | <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
 | `:split-separate` | Return both panes to their own tabs without reloading. |
 
