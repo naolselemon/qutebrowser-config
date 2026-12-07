@@ -118,7 +118,7 @@ class _GlancePage:
         tab.stop()
         tab.deleteLater()
 
-    def promote(self):
+    def promote(self, *, split_source=None):
         from qutebrowser.misc import sessions
 
         tab = self.tab
@@ -144,13 +144,18 @@ class _GlancePage:
             self.proof = None
         widget = browser.widget
         title = tab.title() or tab.url().toDisplayString(QUrl.UrlFormattingOption.RemoveUserInfo)
-        idx = widget.insertTab(browser._get_new_tab_idx(related=True), tab, title)
+        idx = (browser._get_new_tab_idx(related=True) if split_source is None
+               else widget.indexOf(split_source) + 1)
+        idx = widget.insertTab(idx, tab, title)
         widget.update_tab_favicon(tab)
         if tab.load_status().name == 'error':
             browser._on_load_finished(tab, False)
         else:
             browser._on_load_progress(tab, tab.progress())
         widget.setCurrentWidget(tab)
+        if split_source is not None:
+            widget.window()._zen_split_glance(split_source, tab)
+            idx = widget.indexOf(tab)  # Pin placement can move it within the shelf.
         tab.show()
         browser.new_tab.emit(tab, idx)
         if sessions.session_manager is not None:

@@ -187,10 +187,7 @@ class _Splits(QObject):
                 raise cmdutils.CommandError('Choose another tab that is not already split.')
             if not self._compatible(source, target):
                 raise cmdutils.CommandError('Split tabs must have the same pinned state and space.')
-        pair = self._remember(source, target, source, 500)
-        self._align(pair)
-        self._rows(pair)
-        self._selected(source)
+        _pair_at_source(self, source, target)
         self.save()
 
     def activate(self, tab):
@@ -404,6 +401,23 @@ class _Splits(QObject):
                 self._selected(current)
 
 
+def _pair_at_source(control, source, target):
+    # Always move the right page beside the source, not the source to the
+    # selected page's insertion slot. Then publish the current native selection.
+    pair = control._remember(source, target, source, 500)
+    control._align(pair)
+    pair.active = control.tabs.currentWidget()
+    control._rows(pair)
+    control._selected(pair.active)
+
+
+def _split_glance(window, source, preview):
+    if source.data.pinned:
+        spaces = window._zen_spaces
+        spaces._set_group(preview, spaces.name_of(source))
+    _pair_at_source(window._zen_splits, source, preview)
+
+
 def _navigation(name, direction):
     command = objects.commands[name]
     original = getattr(command.handler, '_zen_split_original', command.handler)
@@ -475,6 +489,9 @@ def split_separate(win_id):
 
 
 MainWindow._zen_splits_install = staticmethod(_install)
+# Existing controllers retain their pairs and signals on :config-source.
+# Install the adoption entry point on the window class, not a new controller.
+MainWindow._zen_split_glance = _split_glance
 MainWindow._zen_splits_retheme = staticmethod(_retheme)
 for _window in tuple(objreg.window_registry.values()):
     _install(_window)
