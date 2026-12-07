@@ -18,7 +18,6 @@ def exercise():
     from qutebrowser.commands.runners import CommandRunner
     from qutebrowser.config import config as runtime
     from qutebrowser.qt.core import QPoint, QRect, Qt, QTimer
-    from qutebrowser.qt.gui import QColor
     from qutebrowser.qt.widgets import QApplication
     from qutebrowser.utils import objreg
 
@@ -53,6 +52,21 @@ def exercise():
             until(lambda: browser.widget.currentWidget()._widget.page().title() == name and
                   window.status.prog.toolTip() == 'Page loaded', f'{name} never finished loading')
 
+        def crop(ring):
+            return window.grab(QRect(ring.mapTo(window, QPoint()), ring.size())).toImage()
+
+        def drop_width(image):
+            # Measure the blue liquid on the rendered neutral fixture, not the
+            # timer or the frame counter: neither proves WebEngine shows it.
+            columns = []
+            for x in range(image.width()):
+                for y in range(image.height()):
+                    color = image.pixelColor(x, y)
+                    if color.blue() > 145 and color.blue() - color.red() > 35:
+                        columns.append(x)
+                        break
+            return columns[-1] - columns[0] + 1 if columns else 0
+
         def refresh():
             ring = window._zen_reload_ring
             assert not ring.isVisible(), 'Ordinary navigation must not show the reload ring'
@@ -62,17 +76,13 @@ def exercise():
             center = ring.mapTo(window, ring.rect().center())
             assert center == tab.mapTo(window, tab.rect().center())
             assert not ring.hasFocus() and window.childAt(center) is not ring
-            # The painted accent must be visible on the actual browser window,
-            # not just when the overlay is rendered on its own.
-            shot = window.grab(QRect(ring.mapTo(window, QPoint()), ring.size())).toImage()
-            accent = QColor(window._zen_theme_palette['accent']).rgb()
-            assert any(shot.pixelColor(x, y).rgb() == accent for x in range(shot.width())
-                       for y in range(shot.height())), 'Ring obscured by web content'
+            assert drop_width(crop(ring)) > 0, 'Capillary obscured by web content'
             return ring
 
         ring = refresh()
-        initial = ring.head
-        until(lambda: ring.head != initial and ring.isVisible(), 'Dots did not advance')
+        initial = drop_width(crop(ring))
+        until(lambda: ring.isVisible() and 0 < drop_width(crop(ring)) < initial - 2,
+              'Five drops did not draw together on refresh')
         until(lambda: not ring.isVisible(), 'Fast refresh did not dismiss')
 
         # Drive intermediate native progress deterministically; loopback pages
@@ -86,8 +96,9 @@ def exercise():
         browser.cur_progress.emit(90)
         assert capsule.isVisible() and capsule._display_progress == 90 and '90%' in capsule.toolTip()
         ring = refresh()
+        still = crop(ring)
         QTest.qWait(100)
-        assert ring.isVisible() and ring.head == 0 and not ring.tick.isActive()
+        assert ring.isVisible() and crop(ring) == still and not ring.tick.isActive()
         until(lambda: not ring.isVisible(), 'Static refresh cue did not dismiss')
         toggle()
         assert runtime.val.tabs.show == 'switching' and not window.status.isVisible()

@@ -1,17 +1,26 @@
 """Centered feedback for native reloads; no key interception or page injection."""
-from math import cos, sin, tau
+from functools import cache
+from pathlib import Path
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt import sip
-from qutebrowser.qt.core import QElapsedTimer, QEvent, QPointF, QRectF, Qt, QTimer
-from qutebrowser.qt.gui import QColor, QPainter, QPen
+from qutebrowser.qt.core import QElapsedTimer, QEvent, QRect, Qt, QTimer
+from qutebrowser.qt.gui import QPainter, QPixmap
 from qutebrowser.qt.widgets import QWidget
 from qutebrowser.utils import objreg
 
 
-# Logical pixels; Qt handles the display's device pixel ratio.
-_DOTS = tuple(QPointF(32 + 20 * sin(i * tau / 12), 32 - 20 * cos(i * tau / 12)) for i in range(12))
+# The loop turns in one direction. All windows share the same sheet.
+_SHEET = str(Path(__file__).with_name('capillary.png'))
+_TILE = 128
+_LOOP_MS = 2800  # Three breaths over five 560 ms turn beats.
+_CYCLE = 160
 _MIN_VISIBLE_MS = 320
+
+
+@cache
+def _sheet():
+    return QPixmap(_SHEET)
 
 
 class _ReloadRing(QWidget):
@@ -24,10 +33,10 @@ class _ReloadRing(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedSize(64, 64)
         self.tab = self.page = None
-        self.head = 0
+        self.frame = 0
         self.age = QElapsedTimer()
         self.tick = QTimer(self)
-        self.tick.setInterval(75)
+        self.tick.setInterval(18)  # Paint cadence is independent of playback speed.
         self.tick.timeout.connect(self.advance)
         self.hold = QTimer(self)
         self.hold.setSingleShot(True)
@@ -61,7 +70,7 @@ class _ReloadRing(QWidget):
         if nav.navigation_type == nav.Type.reload:
             self.hold.stop()
             self.age.start()
-            self.head = 0
+            self.frame = 0
             self.center()
             self.raise_()
             self.show()
@@ -107,28 +116,16 @@ class _ReloadRing(QWidget):
         super().hideEvent(event)
 
     def advance(self):
-        self.head = (self.head + 1) % len(_DOTS)
-        self.update()
+        frame = self.age.elapsed() * _CYCLE // _LOOP_MS % _CYCLE
+        if frame != self.frame:
+            self.frame = frame
+            self.update()
 
     def paintEvent(self, event):
-        palette = MainWindow._zen_theme_palette
+        row, col = divmod(self.frame, 8)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        ground, edge = QColor(palette['background']), QColor(palette['muted'])
-        ground.setAlpha(235)
-        edge.setAlpha(120)
-        painter.setBrush(ground)
-        painter.setPen(QPen(edge, 1.0))
-        painter.drawEllipse(QRectF(1.5, 1.5, 61, 61))
-        painter.setPen(Qt.PenStyle.NoPen)
-        ink = QColor(palette['accent'])
-        for i, point in enumerate(_DOTS):
-            trail = (self.head - i) % len(_DOTS)
-            weight = max(0, 1 - trail / 8)
-            ink.setAlpha(75 + round(180 * weight))
-            painter.setBrush(ink)
-            radius = 1.85 + 1.25 * weight
-            painter.drawEllipse(point, radius, radius)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(self.rect(), _sheet(), QRect(col * _TILE, row * _TILE, _TILE, _TILE))
 
     def dispose(self):
         self.select(None)
