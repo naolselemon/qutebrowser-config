@@ -72,6 +72,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | <kbd>J</kbd> / <kbd>K</kbd> | Next / previous tab. |
 | <kbd>d</kbd> / <kbd>u</kbd> | Close this tab / undo the last close. |
 | <kbd>,</kbd> <kbd>u</kbd> | Browse recently closed tabs. `:recently-closed atlas` restores the newest match for “atlas”. |
+| <kbd>,</kbd> <kbd>a</kbd> · `:sounding-tabs` | Find sounding or muted tabs in this window. Use <kbd>↑</kbd> / <kbd>↓</kbd>, then <kbd>Enter</kbd> on **Mute** or **Unmute**. Your current tab stays selected. |
 | <kbd>Ctrl</kbd>+<kbd>P</kbd> · `:tab-pin` | Pin or unpin this tab. |
 | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>0</kbd> | Jump to pins 1–10. For any pin number, use `:pinned-tab-focus 12`. |
 | `:pinned-tabs-status` | See which pins are loaded, discarded, or not yet loaded. |
@@ -83,6 +84,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 - **Navigate:** Scroll or drag the edge handle. Click a folder station to jump there, **Spaces** to return to the top, or the offscreen tab’s arrow and title to reveal the current tab. None of these switches pages.
 - **Scroll:** Tabs slide under the Spaces divider while the rail moves. Its opening closes when you stop, even with a tab partway underneath.
 - **Peek or file:** Hover over a folded folder’s **count** to see its tabs. While dragging a pin, hold over a folded folder to open it temporarily. Drop on the heading to append or at the slot marker to choose a position; <kbd>Esc</kbd> cancels the drag.
+- **Sound in a folded Space:** Click the speaker beside the count to see and mute audible tabs in that folder or its subfolders. The speaker disappears when the folder is quiet.
 
 | Keys or command | Action |
 | :--- | :--- |

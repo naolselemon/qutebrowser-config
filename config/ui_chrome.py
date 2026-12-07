@@ -614,13 +614,51 @@ def _folder_badge(line, number, metrics):
     return QRect(line.right() - width - (5 if compact else 20), line.center().y() - 8, width, 16), compact
 
 
-def _closed_badge_at(bar, pos, hit=None):
-    hit = hit or _folder_hit(bar, pos)
-    if hit is not None and bar._zen_spaces.is_folded(hit[0]):
-        name, count, line = hit
+def _folder_speaker(bar, name, badge, folded):
+    sound = getattr(bar, '_zen_sound', None)
+    if folded and sound is not None and sound.has_sound(name):
+        return QRect(badge.left() - 18, badge.top(), 16, badge.height())
+
+
+def _draw_folder_speaker(painter, rect, accent):
+    painter.save()
+    painter.translate(rect.topLeft())
+    horn = QPainterPath(QPointF(2, 6))
+    horn.lineTo(5, 6)
+    horn.lineTo(9, 3)
+    horn.lineTo(9, 13)
+    horn.lineTo(5, 10)
+    horn.lineTo(2, 10)
+    horn.closeSubpath()
+    painter.fillPath(horn, accent)
+    wave = QPainterPath(QPointF(11.5, 4.5))
+    wave.quadTo(15.5, 8, 11.5, 11.5)
+    painter.strokePath(wave, QPen(accent, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.restore()
+
+
+def _folder_part(bar, hit, pos):
+    name, count, line = hit
+    if bar._zen_spaces.is_folded(name):
         badge, _ = _folder_badge(line, str(count), QFontMetrics(_folder_font(bar.font()), bar))
         if badge.contains(pos):
-            return name
+            return 'count', badge
+        speaker = _folder_speaker(bar, name, badge, True)
+        if speaker is not None and speaker.contains(pos):
+            return 'sound', speaker
+    return 'heading', line
+
+
+def _closed_badge_at(bar, pos):
+    hit = _folder_hit(bar, pos)
+    if hit is not None and _folder_part(bar, hit, pos)[0] == 'count':
+        return hit[0]
+
+
+def _folder_click_target(bar, pos):
+    hit = _folder_hit(bar, pos)
+    if hit is not None:
+        return hit[0], _folder_part(bar, hit, pos)[0] == 'sound'
 
 
 def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font):
@@ -645,14 +683,18 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
         depth -= base_depth
         number = str(count)
         badge, compact = _folder_badge(line, number, metrics)
+        speaker = _folder_speaker(bar, name, badge, folded)
         # Keep the badge and a readable label even in a deep tree. The whole
         # row remains clickable; neither nesting nor narrow mode shrinks tiles.
         text_left = 30 if compact else 36
         text_right = badge.width() + (9 if compact else 24)
+        if speaker is not None:
+            text_right = line.right() - speaker.left() + 4
         indent = min(11 * depth, max(0, line.width() - text_left - text_right - 32))
         x = line.left() + (6 if compact else 8) + indent
         cy = line.center().y()
-        if depth:
+        icon_fits = speaker is None or x + 19 < speaker.left()
+        if depth and icon_fits:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(_tint(accent, .48), 1))
             branch = QPainterPath(QPointF(x - 5, cy - 7))
@@ -660,7 +702,10 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
             branch.quadTo(x - 5, cy, x - 3, cy)
             branch.lineTo(x - 1, cy)
             painter.drawPath(branch)
-        _draw_folder_icon(painter, x, cy - 6.5, accent, foreground, folded)
+        if icon_fits:
+            _draw_folder_icon(painter, x, cy - 6.5, accent, foreground, folded)
+        if speaker is not None:
+            _draw_folder_speaker(painter, speaker, accent)
         x = line.right() - (0 if compact else 15)
         if not compact and name != focus:
             ink = QPen(accent, 1.35, Qt.PenStyle.SolidLine,
@@ -1509,6 +1554,7 @@ class _RailDropGuide(QWidget):
         self._pinned_drag = False
         self._resume_hide = False
         self._blocked_press = False
+        self._pressed_folder = None
         self._candidate = self._pin_mark = self._chip = self._drag_window = None
         self._hover_clock = QElapsedTimer()
         self._dwell = QTimer(self)
@@ -1588,7 +1634,8 @@ class _RailDropGuide(QWidget):
                                        or bool(view and pos.y() < view.boundary()))
                 if (self._blocked_press and event.button() == Qt.MouseButton.LeftButton
                         and kind == QEvent.Type.MouseButtonPress):
-                    self._pressed_folder = _folder_at(bar, pos)
+                    self._press_position = pos
+                    self._pressed_folder = _folder_click_target(bar, pos)
                 return self._blocked_press
             self._press_position = self._drag_position = pos
             if bar._tab_pinned(index) or _viewport(bar):
@@ -1624,10 +1671,18 @@ class _RailDropGuide(QWidget):
             if kind == QEvent.Type.MouseButtonDblClick:
                 bar.tabBarDoubleClicked.emit(index)
             return True
+        elif kind == QEvent.Type.MouseMove and self._pressed_folder is not None:
+            pos = event.position().toPoint()
+            if ((pos - self._press_position).manhattanLength() >= QGuiApplication.styleHints().startDragDistance()
+                    or self._pressed_folder != _folder_click_target(bar, pos)):
+                self._pressed_folder = None  # Still consume the release, even if the pointer comes back.
+            return True
         elif kind == QEvent.Type.MouseMove and getattr(self, '_mark_press', None) is not None:
             if ((event.position().toPoint() - self._press_position).manhattanLength()
                     >= QGuiApplication.styleHints().startDragDistance()):
                 self._mark_press = None
+            return True
+        elif kind == QEvent.Type.MouseMove and self._blocked_press:
             return True
         elif kind == QEvent.Type.MouseMove and self._tab is not None:
             if event.buttons() != Qt.MouseButton.LeftButton:
@@ -1644,7 +1699,7 @@ class _RailDropGuide(QWidget):
                     self._update_scroll()
             return True
         elif kind == QEvent.Type.MouseButtonRelease and getattr(self, '_blocked_press', False):
-            name = self._pressed_folder
+            folder = self._pressed_folder
             marked, modifier = self._mark_press or (None, None)
             self._clear()
             pos = event.position().toPoint()
@@ -1659,10 +1714,14 @@ class _RailDropGuide(QWidget):
                         batch.toggle(marked)
                 except cmdutils.CommandError as exc:
                     message.error(str(exc))
-            elif (name is not None and event.button() == Qt.MouseButton.LeftButton
-                    and name != getattr(bar._zen_spaces, 'focus_root', None)
-                    and _folder_at(bar, event.position().toPoint()) == name):
-                bar._zen_spaces.toggle(name)
+            elif (folder is not None and event.button() == Qt.MouseButton.LeftButton
+                    and (pos - self._press_position).manhattanLength() < QGuiApplication.styleHints().startDragDistance()
+                    and folder == _folder_click_target(bar, pos)):
+                name, speaker = folder
+                if speaker:
+                    bar._zen_sound.open_menu(name, bar.mapToGlobal(pos))
+                elif name != getattr(bar._zen_spaces, 'focus_root', None):
+                    bar._zen_spaces.toggle(name)
             return True
         elif kind == QEvent.Type.ContextMenu and bar.vertical:
             if (_rail_index(bar, event.pos()) < 0 and
@@ -2201,9 +2260,11 @@ class _TabPeek(QWidget):
                 # A folder shows its command path; a tab uses the custom peek.
                 if qconfig.get('tabs.tooltips') and not self._bar.drag_in_progress:
                     hit = _folder_hit(self._bar, event.pos())
-                    if hit is not None and _closed_badge_at(self._bar, event.pos(), hit) is None:
-                        name, _, rect = hit
-                        QToolTip.showText(event.globalPos(), '<qt>' + escape(name) + '</qt>', self._bar, rect)
+                    if hit is not None:
+                        part, rect = _folder_part(self._bar, hit, event.pos())
+                        if part != 'count':
+                            tip = 'Show sounding tabs' if part == 'sound' else '<qt>' + escape(hit[0]) + '</qt>'
+                            QToolTip.showText(event.globalPos(), tip, self._bar, rect)
                 return True
             elif kind == QEvent.Type.Paint and self._folder is not None:
                 if _viewport(self._bar).offset != self._scroll_at_hover:

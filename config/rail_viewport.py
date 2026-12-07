@@ -513,6 +513,9 @@ class _RailViewport(QObject):
         bar = self.bar
         anchor, self._folder_anchor = self._folder_anchor, None
         spaces = getattr(bar, '_zen_spaces', None)
+        sound = getattr(bar, '_zen_sound', None)
+        if sound is not None:
+            sound.sync_folders()
         visible = getattr(spaces, 'visible_indices', ())
         self._seam_start = self._seam_stop = 0
         if not bar.vertical or not visible:
