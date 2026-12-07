@@ -7,6 +7,7 @@ __pycache__/
 !/config/palette.toml
 !/config/pinned_tabs.py
 !/config/tab_spaces.py
+!/config/folder_audio.py
 !/config/batch_filing.py
 !/config/split_tabs.py
 !/config/research_trails.py
