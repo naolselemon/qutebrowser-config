@@ -14,6 +14,7 @@ def exercise():
     from qutebrowser.commands.runners import CommandRunner
     from qutebrowser.misc import sessions
     from qutebrowser.qt.core import QTimer, QUrl
+    from qutebrowser.qt.gui import QIcon, QPixmap
     from qutebrowser.qt.widgets import QApplication
     from qutebrowser.utils import objreg
 
@@ -268,6 +269,32 @@ def exercise():
         existing.set_pinned(True)
         existing.set_pinned(False)
         assert not spaces.undo_filing()
+        # Exercise the actual commands with site icons visible only on pins.
+        # Intercept the native getter rather than ever invoking the faulty Qt path.
+        probe = page()
+        reads = []
+        probe._widget.icon = lambda: reads.append(True) or QIcon()
+        run('set -t tabs.favicons.show pinned')
+        art = QPixmap(16, 16)
+        art.fill(QApplication.palette().highlight().color())
+        logo = QIcon(art)
+        probe._widget.iconChanged.emit(logo)
+        def shown():
+            return tabs.tabIcon(tabs.indexOf(probe))
+        assert shown().isNull()
+        run('space-mark')
+        run('space-file ' + dest)
+        assert spaces.name_of(probe) == dest and shown().cacheKey() == logo.cacheKey()
+        run('space-mark')
+        run('space-unfile')
+        assert probe.data.pinned and spaces.name_of(probe) is None and shown().cacheKey() == logo.cacheKey()
+        run('space-mark')
+        run('space-unpin')
+        assert not probe.data.pinned and shown().isNull()
+        run('space-undo')
+        assert probe.data.pinned and shown().cacheKey() == logo.cacheKey()
+        probe._widget.iconChanged.emit(QIcon())
+        assert shown().isNull() and not reads, 'Stale favicon or native favicon getter used'
         report.write_text('Mixed native filing, split identity, one-shot inverse, stale edits and privacy passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())
