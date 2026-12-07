@@ -1309,7 +1309,7 @@ def _install(window):
         apply_scheme()
     for name in ('_zen_chrome_install', '_zen_hover_install', '_zen_status_install', '_zen_web_install',
                  '_pinned_tabs_install', '_zen_trails_install', '_zen_spaces_install',
-                 '_zen_splits_install', '_zen_download_install'):
+                 '_zen_splits_install', '_zen_download_install', '_zen_reload_install'):
         install = getattr(MainWindow, name, None)
         if install is not None:
             install(window)
