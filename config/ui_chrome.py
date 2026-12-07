@@ -1120,10 +1120,10 @@ def _draw_return(painter, bar, spaces, view, accent, animated):
     # sides still fit when the rail retracts or the text gives way to dots.
     inset = 7.5 + min(5., (width - 15) / 8)
     port = max(inset, min(stations.face[2][0].x + 4.5, width - inset))
-    # stack_depth already accounts for actual visible headings, grid rows and
-    # ordinary tabs. In gutters or with reduced motion it has no fraction.
+    # Geometry owns the folded card and backing. Only the mouth settles shut
+    # at rest, even if that same card is still halfway through the seam.
     progress = view.stack_depth % 1 if animated else 0.
-    pose = round(32 * _smooth((progress - .03) / .46) * _smooth((1 - progress) / .24))
+    pose = round(32 * view.inlet_activity * _smooth((progress - .03) / .46) * _smooth((1 - progress) / .24))
     rim, face, opening, pocket, back = _lip_paths(width, port, pose)
     paper = MainWindow._zen_theme_palette
     shadow, rim_pen, lining, back_pen, shut_pen = _inlet_ink(

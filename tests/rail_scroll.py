@@ -446,6 +446,33 @@ def exercise():
             assert backing() == outward[position], ('Page edges did not retrace', position)
             assert lip(frame()) == profiles[position], ('Flap did not retrace the same opening', position)
         assert mark(first).y() == seam + regular[0] and not changes and tabs.currentWidget() is last
+
+        # Keep the same ordinary row halfway through the inlet. Its folded
+        # face and the projected rows must not jump when the mouth goes flat.
+        def closes_in_place():
+            marker = mark(pages[5])
+            assert marker is not None
+            until(lambda: lip(frame()) == closed_profile, 'Inlet stayed open over a parked tab')
+            assert mark(pages[5]) == marker, 'Closing the inlet moved the rail'
+
+        travel(regular[0])
+        assert lip(frame()) == profiles[regular[0]]
+        closes_in_place()
+        for delta in (-2, 2):
+            wheel(title, phase=Qt.ScrollPhase.ScrollBegin)
+            assert lip(frame()) == closed_profile, 'An empty wheel phase opened the inlet'
+            wheel(title, pixels=delta, phase=Qt.ScrollPhase.ScrollUpdate)
+            assert min(lip(frame())) < min(closed_profile), 'Restarting pixel scroll did not open the inlet'
+            wheel(title, phase=Qt.ScrollPhase.ScrollEnd)
+            closes_in_place()
+        grip.setValue(grip.value() + 1)
+        assert min(lip(frame())) < min(closed_profile), 'A scrollbar seek left the inlet shut'
+        closes_in_place()
+        wheel(title, angle=8)  # A small wheel glide stays inside this same row.
+        until(lambda: min(lip(frame())) < min(closed_profile), 'Wheel glide left the inlet shut')
+        until(lambda: lip(frame()) == closed_profile, 'Inlet stayed open after the wheel glide')
+        offset = grip.value()
+        travel(0)
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Backing motion was not disabled')
         travel(centers[0])
