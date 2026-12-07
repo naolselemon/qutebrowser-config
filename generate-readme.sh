@@ -121,7 +121,9 @@ Pair two unpinned tabs, two loose pins, or two pins in the same folder. `:tab-sp
 
 | Keys or command | Action |
 | :--- | :--- |
-| <kbd>,</kbd> <kbd>g</kbd> · `:glance` | Preview a hinted link. <kbd>Esc</kbd> dismisses it; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> keeps it as a tab. |
+| <kbd>,</kbd> <kbd>g</kbd> · `:glance` | Pick a link hint to preview it. <kbd>Esc</kbd> closes the preview and returns to the source. |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> in Glance | **Keep as a tab.** Switch to the preview as a regular tab; the source stays open. |
+| <kbd>Alt</kbd>+<kbd>Enter</kbd> in Glance | **Keep side by side.** Leave the source on the left and focus the preview on the right. If the source is already split, its split stays intact. |
 | <kbd>,</kbd> <kbd>t</kbd> · `:trail` | Browse this page’s Research Trail. `:trail atlas` jumps to a matching page. |
 
 ### Display and profiles
