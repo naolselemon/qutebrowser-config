@@ -186,7 +186,6 @@ class _ToastStack(QScrollArea):
         self.setWidgetResizable(True)
         self.viewport().setAutoFillBackground(False)
         self._window = parent
-        self._font = parent.status.cmd.font()
         self._content = QWidget()
         self._layout = QVBoxLayout(self._content)
         self._layout.setContentsMargins(0, 0, 0, 0)
@@ -249,7 +248,7 @@ class _ToastStack(QScrollArea):
                     self._layout.insertWidget(first_message, card)
                 break
         else:
-            card = _ToastCard(self._font, self._content)
+            card = _ToastCard(self._window.status.cmd.font(), self._content)
             card.set_info(info)
             card.dismissed.connect(self._dismiss)
             self._cards.insert(0, card)
@@ -261,7 +260,7 @@ class _ToastStack(QScrollArea):
     def show_filing(self, text, callback):
         """Replace only this window's action, outside the global message bridge."""
         self.clear_filing()
-        card = _FilingCard(text, callback, self._font, self._content)
+        card = _FilingCard(text, callback, self._window.status.cmd.font(), self._content)
         self._filing = card
         card.dismissed.connect(self._dismiss)
         self._layout.insertWidget(0, card)

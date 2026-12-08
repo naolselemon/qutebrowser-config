@@ -3,7 +3,6 @@
 The native URL type still owns security/error colors. Hovered destinations stay
 full-length until unhover, and both addresses have a full tooltip. Ctrl-l remains
 native. Capsule opacity is painted locally, independent of ,z's chrome effect.
-MainWindow._zen_status_install is called by centered_command's lifecycle owner.
 """
 
 import html
@@ -106,20 +105,6 @@ def _install_mode_indicators(window, *, connected):
     if status.txt.text() in ('-- INSERT MODE --', '-- COMMAND MODE --'):
         status.txt.setText('')
     cue.maybe_hide()
-
-
-_native_connect_signals = getattr(MainWindow._connect_signals, '_zen_status_original',
-                                  MainWindow._connect_signals)
-
-
-def _connect_signals(window):
-    # The mode manager is initialized between _init_completion and this hook.
-    _install_mode_indicators(window, connected=False)
-    _native_connect_signals(window)
-
-
-_connect_signals._zen_status_original = _native_connect_signals
-MainWindow._connect_signals = _connect_signals
 
 
 def _compact_address(full):
@@ -373,8 +358,9 @@ class ChargingCapsule(QProgressBar):
         painter.drawPath(track)
 
 
-def _install(window):
+def _install(window, *, connected):
     status = window.status
+    _install_mode_indicators(window, connected=connected)
     # config-source can re-import modules; patch the live widget's actual class.
     url_type = type(status.url)
     if not hasattr(url_type, '_zen_status_native_update'):
@@ -385,17 +371,11 @@ def _install(window):
     if isinstance(old, ChargingCapsule):
         status.url._update_url()
         return
-    # Native connections already exist for live windows, but are connected
-    # after _init_completion for newly constructed ones. Transfer only those
-    # which exist; the native lifecycle wires new windows exactly once.
-    transferred = []
-    for signal, method in ((browser.cur_progress, 'on_load_progress'),
-                           (browser.cur_load_started, 'on_load_started')):
-        try:
-            signal.disconnect(getattr(old, method))
-        except TypeError:
-            continue
-        transferred.append((signal, method))
+    # New windows let native _connect_signals wire these slots below us.
+    # A live statusbar already has both connections; transfer them exactly once.
+    if connected:
+        browser.cur_progress.disconnect(old.on_load_progress)
+        browser.cur_load_started.disconnect(old.on_load_started)
     capsule = ChargingCapsule(status)
     capsule.enabled = old.enabled
     status.prog = capsule
@@ -407,8 +387,9 @@ def _install(window):
         old.dispose()
     else:
         old.deleteLater()
-    for signal, method in transferred:
-        signal.connect(getattr(capsule, method))
+    if connected:
+        browser.cur_progress.connect(capsule.on_load_progress)
+        browser.cur_load_started.connect(capsule.on_load_started)
     capsule.bind(browser.cur_load_finished, capsule.on_load_finished)
     capsule.bind(browser.cur_load_status_changed, capsule.on_load_status_changed)
     window._zen_status_capsule = capsule
@@ -426,8 +407,5 @@ def _retheme(window):
 
 MainWindow._zen_status_retheme = staticmethod(_retheme)
 MainWindow._zen_status_install = staticmethod(_install)
-for _win_id in list(objreg.window_registry):
-    _window = objreg.get('main-window', scope='window', window=_win_id, default=None)
-    if _window is not None:
-        _install(_window)
-        _install_mode_indicators(_window, connected=True)
+for _window in tuple(objreg.window_registry.values()):
+    _install(_window, connected=True)

@@ -36,7 +36,7 @@ def exercise():
         for n, (host, folder) in enumerate((('github.com', source), ('wikipedia.org', source),
                                             ('penpot.app', source + '/Sources'), ('slack.com', None))):
             site = root / 'site'
-            shutil.copyfile(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'tab-logos' / (host + '.png'), site / f'{n}.png')
+            shutil.copyfile(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'sidebar/tab-logos' / (host + '.png'), site / f'{n}.png')
             (site / f'{n}.html').write_text(f'<title>{host}</title><link rel="icon" href="{n}.png">')
             tab = browser.tabopen(QUrl(os.environ['QUTE_TEST_ORIGIN'] + f'/{n}.html'), background=False)
             until(lambda: not tabs.tabIcon(tabs.indexOf(tab)).isNull() and tabs.page_title(tabs.indexOf(tab)) == host,

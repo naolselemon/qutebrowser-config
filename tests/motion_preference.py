@@ -112,7 +112,7 @@ def exercise():
         until(lambda: not window.status.graphicsEffect().isEnabled(), 'Reversed fade did not settle')
         assert window.status.isVisible() and runtime.val.tabs.show == 'always'
 
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        run('config-source')
         run('open -w about:blank')
         until(lambda: len(objreg.window_registry) == 2, 'Second window did not open')
         # Losing the service must settle existing fades and leave ,z usable.

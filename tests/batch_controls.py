@@ -244,7 +244,7 @@ def exercise():
         # Qt reactivates the first window before objreg's zero-timer removes the closed one.
         until(lambda: win.isActiveWindow() and private_id not in objreg.window_registry,
               'Private window did not finish closing before config reload')
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        run('config-source')
         assert count(0) and 'space-mark' in rejects('space-file-picker'), 'Marks outlived re-source'
         run('bind <Escape> space-toggle ' + source)
         key(Qt.Key.Key_Escape)

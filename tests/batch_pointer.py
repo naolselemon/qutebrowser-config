@@ -37,7 +37,7 @@ def exercise():
         until(lambda: js(reading, '!!document.querySelector("textarea")'), 'Reading page did not load')
         def page(title, host, pin=None):
             site = root / 'site'
-            shutil.copyfile(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'tab-logos' / (host + '.png'), site / (host + '.png'))
+            shutil.copyfile(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'sidebar/tab-logos' / (host + '.png'), site / (host + '.png'))
             (site / (host + '.html')).write_text(f'<title>{title}</title><link rel="icon" href="{host}.png">')
             t = browser.tabopen(QUrl(f'{os.environ["QUTE_TEST_ORIGIN"]}/{host}.html'), background=False, related=False)
             until(lambda: tabs.page_title(tabs.indexOf(t)) == title and not tabs.tabIcon(tabs.indexOf(t)).isNull(), title)

@@ -204,7 +204,7 @@ def exercise():
         restored_left, restored_right = (restored[tabs.indexOf(t)] for t in (left, right))
         assert win2._zen_splits.partner(restored_left) is restored_right
         rrun('space-toggle Map')
-        rrun('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        rrun('config-source')
         rrun('set tabs.show always')
         bar2 = b2.widget.tab_bar()
         until(lambda: 'Map' in dict(rail_text(bar2, body=True)), 'Reloaded tree never painted')

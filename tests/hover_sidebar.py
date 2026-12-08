@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import traceback
 
-from workspaces import js, launch, rail_text, until
+from workspaces import js, launch, rail_text, source_file, until
 
 
 def exercise():
@@ -313,7 +313,7 @@ def exercise():
                   'Browser did not report the real resize into split view')
         split = (snapshot(article), snapshot(mate))
         # Reinstall on an existing split window, without resetting user options.
-        run('config-source ' + str(Path(os.environ['QUTE_TEST_CONFIG']).with_name('hover_sidebar.py')))
+        run(source_file(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'sidebar/hover_sidebar.py'))
         for side, under in (('left', article), ('right', mate)):
             run('set tabs.position ' + side)
             reveal(side)

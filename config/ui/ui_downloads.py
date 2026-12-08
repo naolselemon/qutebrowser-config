@@ -6,7 +6,7 @@ from qutebrowser.api import cmdutils
 from qutebrowser.browser.downloadview import DownloadView
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
-from qutebrowser.qt.core import QEvent, QPoint, QPointF, QRect, QRectF, QTimer, Qt, pyqtSlot
+from qutebrowser.qt.core import QEvent, QPoint, QPointF, QRect, QRectF, Qt, pyqtSlot
 from qutebrowser.qt.gui import QColor, QFont, QPainter, QPainterPath, QPen
 from qutebrowser.qt.widgets import (
     QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QScrollArea,
@@ -383,10 +383,6 @@ def _install(window):
     old = window._downloadview
     if getattr(old, '_zen_download_dock', False):
         old.refresh_theme()
-        return
-    if not hasattr(window, '_prompt_container'):
-        # The deck initializes before MainWindow connects fullscreen signals.
-        QTimer.singleShot(0, lambda: _install(window))
         return
     fullscreen = window.tabbed_browser.cur_fullscreen_requested
     fullscreen.disconnect(old.on_fullscreen_requested)

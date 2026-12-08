@@ -142,7 +142,7 @@ def exercise():
             assert tabs.currentWidget() is bg and bg.width() < tabs.width()
             # Feature-only config-source while the selected document is loading.
             previous = ring
-            run(source_file(Path(os.environ['QUTE_TEST_CONFIG']).with_name('reload_ring.py')))
+            run(source_file(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'ui/reload_ring.py'))
             ring = window._zen_reload_ring
             assert ring is not previous, 'Re-sourcing did not install the relocated ring'
             pending('background')

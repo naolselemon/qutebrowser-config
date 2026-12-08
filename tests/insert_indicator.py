@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import traceback
 
-from workspaces import js, launch, until
+from workspaces import js, launch, source_file, until
 
 
 def exercise():
@@ -86,7 +86,7 @@ def exercise():
         upgrade = os.environ.get('QUTE_INSERT_UPGRADE')
         if upgrade:
             assert w.findChild(QWidget, 'zen-insert-badge').isVisible()
-        source = 'config-source ' + (upgrade or os.environ['QUTE_TEST_CONFIG'])
+        source = source_file(upgrade) if upgrade else 'config-source'
         for expected in ('ax', 'axx'):
             run(source)
             assert_row()

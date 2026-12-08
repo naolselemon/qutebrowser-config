@@ -457,7 +457,7 @@ def exercise():
         assert not hasattr(pair, '_pinned_restore') and not hasattr(mate, '_pinned_restore')
         until(lambda: js(mate, '!!document.querySelector("input")'), 'Restored peer never loaded')
         w2.close(); w.activateWindow(); QTest.qWait(80)
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG']); QTest.qWait(100)
+        run('config-source'); QTest.qWait(100)
         run('set tabs.show always')
         assert w._zen_splits.partner(left) is right
         assert w._zen_spaces.names['Field Notes']
@@ -559,7 +559,7 @@ def exercise():
                                    other, file_url, internal}, ('Expected sleeping pages', sleepers.keys())
         for url in (github, lookalike, other, file_url, internal):
             assert rail.tabIcon(view.indexOf(sleepers[url])).isNull(), ('Fallback became a native favicon', url)
-        expected_github = QIcon(str(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'tab-logos/github.com.png'))
+        expected_github = QIcon(str(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'sidebar/tab-logos/github.com.png'))
         github_logo = row_logo(rail, sleepers[github])
         assert github_logo == icon_image(rail, expected_github), 'Wrong GitHub artwork'
         globe = row_logo(rail, sleepers[other])

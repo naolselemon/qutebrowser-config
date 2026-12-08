@@ -57,7 +57,7 @@ def render():
         tile[..., :3] = np.clip(ink * (coverage / np.maximum(alpha, 1e-8))[..., None], 0, 255)
         tile[..., 3] = np.rint(alpha * 255)
     image = QImage(atlas.data, atlas.shape[1], atlas.shape[0], atlas.strides[0], QImage.Format.Format_RGBA8888)
-    target = Path(__file__).resolve().parent / 'config' / 'capillary.png'
+    target = Path(__file__).resolve().parent / 'config' / 'ui' / 'capillary.png'
     if not image.save(str(target)):
         raise OSError(f'Could not write {target}')
 

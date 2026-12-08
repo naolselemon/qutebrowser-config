@@ -384,9 +384,6 @@ class _HoverSidebar(QObject):
 def _install(window):
     previous = getattr(window, '_zen_hover_sidebar', None)
     if isinstance(previous, _HoverSidebar):
-        # centered_command just reinstalled the rail's consuming drop filter.
-        # Qt runs the last installed filter first; observe without swallowing.
-        previous.bar.installEventFilter(previous)
         return
     if previous is not None:
         previous.dispose()
