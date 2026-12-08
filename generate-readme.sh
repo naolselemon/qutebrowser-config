@@ -149,6 +149,21 @@ qutebrowser \
 
 Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, not part of this install.
 
+### Extending the configuration
+
+`config/config.py` sets browser preferences. Under `config/`:
+
+| Folder | What belongs here |
+| :--- | :--- |
+| `core/` | Startup order (`bootstrap.py`), window setup (`lifecycle.py`), shortcuts (`bindings.py`), shared motion preference. |
+| `sidebar/` | Tab rail, scrolling, hover behavior, and site logos. |
+| `workspace/` | Pins, Spaces, split panes, batch filing, and the sound finder. |
+| `research/` | Research Trails and Link Glance. |
+| `ui/` | Command deck, status bar, toasts, downloads, and the loading ring. |
+| `theme/` | Browser palette and website styling. |
+
+Add new features to `core/bootstrap.py` in dependency order. Keep assets beside the feature that reads them.
+
 [License](LICENSE)
 MARKDOWN
 }
