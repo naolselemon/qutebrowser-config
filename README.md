@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3
 
 **3:00 · 720p** · [Download MP4](assets/walkthrough.mp4?raw=1) · [Still frame](assets/walkthrough.webp) · [Install](#install-on-linux) · [Keybindings](#keybindings)
 
-Chapters: [0:00 Stock browser](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=0) · [0:03 Type a search](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=3) · [0:51 Pin & file tabs](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=51) · [1:57 Glance & split](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=117) · [2:31 Sound & downloads](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=151)
+Chapters: [0:00 Stock browser](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@aca1befaa4cbcb3c1eeaf8aa1fc6cff194bf8a1c/assets/walkthrough.mp4#t=0) · [0:03 Type a search](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@aca1befaa4cbcb3c1eeaf8aa1fc6cff194bf8a1c/assets/walkthrough.mp4#t=3) · [0:51 Pin & file tabs](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@aca1befaa4cbcb3c1eeaf8aa1fc6cff194bf8a1c/assets/walkthrough.mp4#t=51) · [1:57 Glance & split](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@aca1befaa4cbcb3c1eeaf8aa1fc6cff194bf8a1c/assets/walkthrough.mp4#t=117) · [2:31 Sound & downloads](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@aca1befaa4cbcb3c1eeaf8aa1fc6cff194bf8a1c/assets/walkthrough.mp4#t=151)
 
 ## Install on Linux
 
