@@ -7,16 +7,11 @@ Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
 <a name="one-minute-walkthrough"></a>
 <a name="walkthrough"></a>
 
-<a href="assets/walkthrough.mp4">
-<picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="assets/workspace.png">
-  <img src="assets/walkthrough.webp" alt="Watch Inside the workspace: three minutes from stock qutebrowser to Spaces, live splits and the sound finder.">
-</picture>
-</a>
+https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3
 
-[**Watch the tour · 3:00**](assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4) · [Install](#install-on-linux) · [Keybindings](#keybindings)
+**3:00 · 720p** · [Download MP4](assets/walkthrough.mp4?raw=1) · [Still frame](assets/walkthrough.webp) · [Install](#install-on-linux) · [Keybindings](#keybindings)
 
-Chapters: [0:00 Tab rail](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=0) · [0:28 Spaces](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=28) · [1:02 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=62) · [1:22 Command deck](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=82) · [1:52 Research & splits](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=112) · [2:24 Sound & loading](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=144) · [2:46 Theme & setup](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=166)
+Chapters: [0:00 Stock browser](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=0) · [0:03 Type a search](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=3) · [0:51 Pin & file tabs](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=51) · [1:57 Glance & split](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=117) · [2:31 Sound & downloads](https://github.com/user-attachments/assets/81c0b813-092d-4d39-8c97-6a214b7d84c3#t=151)
 
 ## Install on Linux
 
