@@ -7,16 +7,16 @@ Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
 <a name="one-minute-walkthrough"></a>
 <a name="walkthrough"></a>
 
-<a href="https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4">
+<a href="assets/walkthrough.mp4">
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/workspace.png">
-  <img src="assets/walkthrough.webp" alt="Watch the workspace tour: a full tab rail, batch filing, and two research pages side by side.">
+  <img src="assets/walkthrough.webp" alt="Watch Inside the workspace: three minutes from stock qutebrowser to Spaces, live splits and the sound finder.">
 </picture>
 </a>
 
-[**Watch the tour · 5:48**](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4)
+[**Watch the tour · 3:00**](assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4) · [Install](#install-on-linux) · [Keybindings](#keybindings)
 
-Jump to [1:46 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=106.4) · [3:22 Folder focus](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=202.15) · [4:42 Split view](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=282.7) · [Install](#install-on-linux) · [Keybindings](#keybindings)
+Chapters: [0:00 Tab rail](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=0) · [0:28 Spaces](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=28) · [1:02 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=62) · [1:22 Command deck](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=82) · [1:52 Research & splits](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=112) · [2:24 Sound & loading](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=144) · [2:46 Theme & setup](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@f151a949d52a350a257f5f72d93afcb1f248573b/assets/walkthrough.mp4#t=166)
 
 ## Install on Linux
 
