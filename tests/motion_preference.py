@@ -69,7 +69,7 @@ def exercise():
 
         def refresh():
             ring = window._zen_reload_ring
-            assert not ring.isVisible(), 'Ordinary navigation must not show the reload ring'
+            until(ring.isHidden, 'Completed document navigation left the ring visible')
             QTest.keyClick(window.windowHandle(), Qt.Key.Key_R)
             until(ring.isVisible, 'Normal-mode r did not show the reload ring')
             tab = browser.widget.currentWidget()

@@ -5,6 +5,11 @@ Run: python tests/workspaces.py [--config /path/to/config.py] [--capture out.png
 
 import os
 from pathlib import Path
+from shlex import quote
+
+
+def source_file(path):
+    return 'config-source ' + quote(str(path))
 
 
 def launch(script, description):
@@ -44,7 +49,7 @@ def launch(script, description):
             try:
                 process = subprocess.run([
                     'qutebrowser', '--basedir', str(root / 'profile'), '--config-py', str(conf),
-                    '--no-err-windows', '--override-restore', 'about:blank', ':config-source ' + str(here),
+                    '--no-err-windows', '--override-restore', 'about:blank', ':' + source_file(here),
                 ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=60)
             finally:
                 server.shutdown()
