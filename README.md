@@ -16,22 +16,86 @@ Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
 
 [**Watch the tour · 5:48**](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4) · [Download MP4](https://github.com/naolselemon/qutebrowser-config/raw/refs/heads/dev/assets/walkthrough.mp4)
 
-Jump to [1:46 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=106.4) · [3:22 Folder focus](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=202.15) · [4:42 Split view](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=282.7) · [Keybindings](#keybindings)
+Jump to [1:46 Batch filing](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=106.4) · [3:22 Folder focus](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=202.15) · [4:42 Split view](https://cdn.jsdelivr.net/gh/naolselemon/qutebrowser-config@a8c7fe6cf4f0ed884595baf2356ddd11b2dfc24b/assets/walkthrough.mp4#t=282.7) · [Install](#install-on-linux) · [Keybindings](#keybindings)
 
 ## Install on Linux
 
-Tested with [qutebrowser 3.7.0](https://qutebrowser.org/doc/install.html). Quit the browser first; the commands below back up your existing config.
+Tested with **qutebrowser 3.7.0, Qt 6 WebEngine**. The config uses Python 3.11+ and qutebrowser’s internal APIs. Check `qutebrowser --version` before installing the config; Qt 5 and QtWebKit are not supported. Omarchy is optional.
+
+### 1. Install the browser
+
+| Distribution | Install qutebrowser and Git |
+| :--- | :--- |
+| [Arch Linux](https://archlinux.org/packages/extra/any/qutebrowser/) · EndeavourOS · Omarchy | `sudo pacman -Syu --needed qutebrowser git` |
+| [Debian](https://packages.debian.org/stable/qutebrowser) | `sudo apt update && sudo apt install qutebrowser git` |
+| [Ubuntu](https://packages.ubuntu.com/search?keywords=qutebrowser) · Linux Mint · Pop!_OS | `sudo apt update && sudo apt install qutebrowser git` (Ubuntu *Universe*) |
+| [Fedora Workstation / KDE](https://packages.fedoraproject.org/pkgs/qutebrowser/qutebrowser/) | `sudo dnf install qutebrowser git` |
+| [Fedora Silverblue / Kinoite](https://docs.fedoraproject.org/en-US/atomic-desktops/getting-started/#package-layering) | `rpm-ostree install qutebrowser`, then reboot into the new deployment. |
+| [openSUSE Tumbleweed](https://manpages.opensuse.org/Tumbleweed/qutebrowser/qutebrowser.1.en.html) | `sudo zypper install qutebrowser git` |
+| [Gentoo](https://packages.gentoo.org/packages/www-client/qutebrowser) | `sudo emerge --ask www-client/qutebrowser dev-vcs/git` |
+| [Void Linux](https://github.com/void-linux/void-packages/blob/master/srcpkgs/qutebrowser/template) | `sudo xbps-install -S qutebrowser git` on a Qt 6 WebEngine build. |
+| [NixOS](https://wiki.nixos.org/wiki/NixOS_system_configuration) | `nix-shell -p qutebrowser git` for a temporary shell; for a permanent install, expand the guide below. |
+
+**Older packages:** [Ubuntu 24.04](https://packages.ubuntu.com/noble/qutebrowser) ships a Qt 5 build; [Debian 13](https://packages.debian.org/trixie/qutebrowser) ships 3.4.0, not the tested 3.7.0. If your release is behind, follow [qutebrowser’s virtualenv guide](https://qutebrowser.org/doc/install.html#tox) and use that environment’s `qutebrowser` for the steps below.
+
+<details>
+<summary><strong>NixOS</strong> — system packages or Home Manager</summary>
+
+**System-wide:** Add the two packages to the existing list in `/etc/nixos/configuration.nix` (or your host’s flake module):
+
+```nix
+environment.systemPackages = with pkgs; [ qutebrowser git ];
+```
+
+Apply with `sudo nixos-rebuild switch` (or your usual `--flake` target), then follow steps 2 and 3 as your normal user.
+
+**Home Manager:** To manage the config declaratively too, clone the repo from step 2 and copy its `config/` directory beside `home.nix` as `qute-config/`. If using a Git-backed flake, include that directory in Git. Add these settings to your home module:
+
+```nix
+home.packages = [ pkgs.qutebrowser pkgs.git ];
+xdg.configFile."qutebrowser" = {
+  source = ./qute-config;
+  recursive = true;
+};
+```
+
+Use only one owner for `config.py`: don’t also generate it with `programs.qutebrowser`. Back up any conflicting files, then run `home-manager switch` (or rebuild NixOS if it manages your home). **Skip step 3**; Home Manager links the files for you.
+
+</details>
+
+### 2. Preview in a temporary profile
+
+This opens a separate window without changing your everyday tabs, history, or configuration.
 
 ```sh
 git clone https://github.com/naolselemon/qutebrowser-config.git
 cd qutebrowser-config
-
-qute="${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser"
-{ [ ! -d "$qute" ] || cp -a -- "$qute" "$qute.backup-$(date +%Y%m%d-%H%M%S)"; } &&
-  mkdir -p -- "$qute/" && cp -R -- config/* "$qute/"
+qutebrowser --temp-basedir --config-py "$PWD/config/config.py"
 ```
 
-Reopen qutebrowser.
+Press <kbd>,</kbd> then <kbd>z</kbd> to dock the sidebar. Close the preview when you’re done.
+
+### 3. Keep it
+
+Quit qutebrowser. From the cloned repo, run this **without `sudo`**. It moves any existing config aside before installing the new one; it does not move your browser data directory.
+
+```sh
+(
+  set -e
+  test -f config/config.py || { echo 'Run this from the cloned qutebrowser-config directory.' >&2; exit 1; }
+  qute="${XDG_CONFIG_HOME:-$HOME/.config}/qutebrowser"
+  mkdir -p -- "$(dirname -- "$qute")"
+  if [ -e "$qute" ] || [ -L "$qute" ]; then
+    backup=$(mktemp -d -- "${qute}.backup.XXXXXX")
+    mv -- "$qute" "$backup/"
+    printf 'Previous config: %s/qutebrowser\n' "$backup"
+  fi
+  mkdir -m 700 -- "$qute"
+  cp -R -- config/. "$qute/"
+)
+```
+
+Launch `qutebrowser` normally. If you had bookmarks, quickmarks or userscripts, they’re in the printed backup. To roll back, quit the browser, move the new config directory aside, and move the backed-up `qutebrowser` directory back in its place.
 
 ## Keybindings
 
