@@ -47,7 +47,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit this URL / start a new tab. Also works in insert mode. |
 | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
 | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
-| <kbd>r</kbd> | Refresh the page. Five blue drops spiral into an open iris, then bloom outward. |
+| <kbd>r</kbd> | Refresh the page. The same centered ring also shows when you open a page that’s still loading. |
 | <kbd>y</kbd> <kbd>y</kbd> | Copy the page URL. |
 | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward. <kbd>n</kbd> repeats; <kbd>N</kbd> reverses. |
 | `:@google field notes` | Search Google for “field notes” without changing the default engine. |
