@@ -198,7 +198,7 @@ def exercise():
         assert p.undo_filing() and p.bar._zen_first_body_item() == (heading, -4)
         assert not session._save_all(only_window=private.win_id)['windows']
         private.close()
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        run('config-source')
         spaces = w._zen_spaces
         assert snapshot() == saved and not spaces.undo_filing()
         intact()

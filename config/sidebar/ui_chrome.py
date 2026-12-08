@@ -1,7 +1,7 @@
 """Pinned shelf, tab rail, tab peek, and input-transparent chrome shadows.
 
-Source before centered_command.py: its single MainWindow initialization hook
-calls _zen_chrome_install. Existing windows are refreshed here on config-source.
+New windows are initialized by lifecycle.py; sourcing this file refreshes
+only this feature on existing windows.
 Each 10px shadow only repaints its own mouse-transparent strip; no idle timer or
 WebEngine graphics effect is installed. ui_motion binds the bar's fade effect.
 """
@@ -2610,6 +2610,10 @@ def _install(window):
     if previous_guide is not None:
         previous_guide.dispose()
     sidebar_bar._zen_rail_drop_guide = _RailDropGuide(tabs)
+    # When only chrome is re-sourced, keep the hover observer ahead of the
+    # new drop guide: Qt delivers to the last-installed filter first.
+    if (hover := getattr(window, '_zen_hover_sidebar', None)) is not None:
+        sidebar_bar.installEventFilter(hover)
     for sidebar, bar in ((True, sidebar_bar), (False, window.status)):
         previous = getattr(bar, '_zen_edge_shadow', None)
         if previous is not None and not sip.isdeleted(previous):
@@ -2635,7 +2639,6 @@ MainWindow._zen_tab_logo = staticmethod(_tab_logo)
 MainWindow._zen_tab_is_sleeping = staticmethod(_tab_is_sleeping)
 
 
-# Do not wrap MainWindow here: centered_command owns the only lifecycle hook.
 MainWindow._zen_chrome_install = staticmethod(_install)
 for _window in tuple(objreg.window_registry.values()):
     _install(_window)

@@ -8,7 +8,7 @@ from pathlib import Path
 import traceback
 from unittest.mock import patch
 
-from workspaces import launch, rail_text, until
+from workspaces import launch, rail_text, source_file, until
 
 
 def exercise():
@@ -374,7 +374,7 @@ def exercise():
         drop(tail, slot(representative, after=False))
         reordered = list(browser.widgets())
         assert reordered != ordered
-        run('config-source ' + str(Path(os.environ['QUTE_TEST_CONFIG']).with_name('tab_spaces.py')))
+        run(source_file(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'workspace/tab_spaces.py'))
         no_undo()
         assert list(browser.widgets()) == reordered
         report.write_text('Native spring folders, live pair drops, one-shot filing Undo and invalidation passed.\nPASS\n')

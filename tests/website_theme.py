@@ -134,7 +134,7 @@ def exercise():
         rgb = 'rgb(45, 64, 97)'
         assert background(tab) != rgb
         palette.write_text('background = "#2d4061"\n')
-        reload_config = 'config-source ' + os.environ['QUTE_TEST_CONFIG']
+        reload_config = 'config-source'
         run(reload_config)
         for live in (tab, ptab):
             until(lambda: background(live) == rgb, 'Live palette change did not paint')

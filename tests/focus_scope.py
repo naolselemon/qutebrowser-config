@@ -160,7 +160,7 @@ def exercise():
         # Config-source discards the temporary filter, not the durable edits.
         spaces.focus_folder(child)
         edited = snapshot()
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        run('config-source')
         spaces = w._zen_spaces
         assert spaces.focus_root is None and snapshot() == edited and tabs.currentWidget() is left
         assert native() == paired and w._zen_splits.partner(left) is right

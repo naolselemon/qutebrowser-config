@@ -11,5 +11,5 @@ app = QCoreApplication([])
 app.setApplicationName('qutebrowser')
 standarddir._init_runtime(argparse.Namespace(basedir=None))
 ipc.send_to_running_instance(ipc._get_socketname(None),
-                             [':config-source omarchy_theme.py'], 'tab-silent')
+                             [':config-source theme/omarchy_theme.py'], 'tab-silent')
 PY

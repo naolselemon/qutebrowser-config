@@ -1308,15 +1308,6 @@ def _install_google_badge(command):
 
 
 def _install(window):
-    apply_scheme = getattr(MainWindow, '_zen_theme_apply_scheme', None)
-    if apply_scheme is not None:
-        apply_scheme()
-    for name in ('_zen_chrome_install', '_zen_hover_install', '_zen_status_install', '_zen_web_install',
-                 '_pinned_tabs_install', '_zen_trails_install', '_zen_spaces_install',
-                 '_zen_sound_install', '_zen_splits_install', '_zen_download_install', '_zen_reload_install'):
-        install = getattr(MainWindow, name, None)
-        if install is not None:
-            install(window)
     _install_closed_titles(window.tabbed_browser)
     _install_google_badge(window.status.cmd)
     panel = window.findChild(QFrame, 'centered-command-panel')
@@ -1327,18 +1318,16 @@ def _install(window):
         _install_deck_style(window._completion)
         _install_find_lens(panel)
         window._completion.set_pattern = CenteredCommandBar._set_completion_pattern.__get__(panel)
-        if panel._active and window.status.cmd.text().startswith((':tab-select ', ':recently-closed ', ':trail ', ':tab-split ')):
-            completer = window._completion.findChild(Completer)
-            completer._last_before_cursor = None
-            completer._timer.start(0)
+        # The active native model owns its selected row. New completion
+        # factories take effect the next time the user opens that picker.
         _retheme(window)
         return
     panel = CenteredCommandBar(window, panel)
     _install_find_lens(panel)
-    completer = window._completion.findChild(Completer)
-    completer._last_before_cursor = None
     if panel._active:
-        # The regular scheduler ignores unchanged text/caret on config-source.
+        # Migrating an old panel: let the native completer supply its model.
+        completer = window._completion.findChild(Completer)
+        completer._last_before_cursor = None
         completer._timer.start(0)
 
 
@@ -1349,20 +1338,6 @@ def _retheme(window):
 
 
 MainWindow._zen_command_retheme = staticmethod(_retheme)
-
-
-# Config loads before QApplication exists. This one initialization hook covers
-# future windows; existing windows are handled below when :config-source runs.
-_original_init = getattr(MainWindow._init_completion, '_centered_original',
-                         MainWindow._init_completion)
-
-
-def _init_completion(window):
-    _original_init(window)
-    _install(window)
-
-
-_init_completion._centered_original = _original_init
-MainWindow._init_completion = _init_completion
+MainWindow._zen_command_install = staticmethod(_install)
 for _window in tuple(objreg.window_registry.values()):
     _install(_window)

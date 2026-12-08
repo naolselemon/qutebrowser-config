@@ -198,7 +198,7 @@ def exercise():
         until(lambda: not peek.isVisible(), 'Programmatic fold change kept stale preview')
         run('space-toggle Atlas')
         hover('Atlas')
-        run('config-source ' + os.environ['QUTE_TEST_CONFIG'])
+        run('config-source')
         assert not bar._zen_tab_peek.isVisible(), 'Reload left a popup visible'
         hover_point = f'({position.x()}, {position.y()})'
         report.write_text(f'Native preview at window coordinate {hover_point}: icons, order, overflow, lazy split, dismissal.\nPASS\n')

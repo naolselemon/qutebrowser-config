@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import traceback
 
-from workspaces import launch, until
+from workspaces import launch, source_file, until
 
 
 def exercise():
@@ -30,7 +30,7 @@ def exercise():
         w.resize(900, 650)
         w.activateWindow()
         run = CommandRunner(w.win_id).run
-        source = 'config-source ' + os.environ['QUTE_FILING_TOAST_SOURCE']
+        source = source_file(os.environ['QUTE_FILING_TOAST_SOURCE'])
         calls = []
         run('set messages.timeout 0')
         message.warning('Keep this alert')
@@ -116,5 +116,5 @@ if 'config' in globals():
     from qutebrowser.qt.core import QTimer
     QTimer.singleShot(300, exercise)
 elif __name__ == '__main__':
-    os.environ['QUTE_FILING_TOAST_SOURCE'] = str(Path(__file__).resolve().parents[1] / 'config/ui_toasts.py')
+    os.environ['QUTE_FILING_TOAST_SOURCE'] = str(Path(__file__).resolve().parents[1] / 'config/ui/ui_toasts.py')
     launch(__file__, __doc__)
