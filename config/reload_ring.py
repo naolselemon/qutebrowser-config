@@ -1,4 +1,4 @@
-"""Centered feedback for native reloads; no key interception or page injection."""
+"""Centered feedback for the selected WebEngine document, including reloads."""
 from functools import cache
 from pathlib import Path
 
@@ -6,6 +6,7 @@ from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt import sip
 from qutebrowser.qt.core import QElapsedTimer, QEvent, QRect, Qt, QTimer
 from qutebrowser.qt.gui import QPainter, QPixmap
+from qutebrowser.qt.webenginecore import QWebEngineLoadingInfo
 from qutebrowser.qt.widgets import QWidget
 from qutebrowser.utils import objreg
 
@@ -16,6 +17,7 @@ _TILE = 128
 _LOOP_MS = 2800  # Three breaths over five 560 ms turn beats.
 _CYCLE = 160
 _MIN_VISIBLE_MS = 320
+_Load = QWebEngineLoadingInfo.LoadStatus
 
 
 @cache
@@ -25,10 +27,10 @@ def _sheet():
 
 class _ReloadRing(QWidget):
     def __init__(self, window):
-        self.browser = window.tabbed_browser
-        super().__init__(self.browser.widget)
+        self.tabs = window.tabbed_browser.widget
+        super().__init__(self.tabs)
         self.setObjectName('zen-reload-ring')
-        self.setAccessibleName('Refreshing page')
+        self.setAccessibleName('Loading page')
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedSize(64, 64)
@@ -44,39 +46,52 @@ class _ReloadRing(QWidget):
         self.motion = window._zen_desktop_animations()
         self.motion.changed.connect(self.sync_motion)
         self.hide()
-        self.browser.current_tab_changed.connect(self.select)
-        self.select(self.browser.widget.currentWidget())
+        self.tabs.currentChanged.connect(self.select_current)
+        self.select_current()
+
+    def select_current(self):
+        # The native stack also notifies when closing its last page.
+        self.select(self.tabs.currentWidget())
 
     def select(self, tab):
         if tab is self.tab:
             return
         self.clear()
         if self.page is not None and not sip.isdeleted(self.page):
-            self.page.navigation_request.disconnect(self.request)
-            self.page.loadFinished.disconnect(self.finish)
+            self.page.loadingChanged.disconnect(self.loading_changed)
             self.page.renderProcessTerminated.disconnect(self.clear)
         if self.tab is not None and not sip.isdeleted(self.tab):
             self.tab.removeEventFilter(self)
         self.tab, self.page = tab, tab._widget.page() if tab is not None else None
         if self.page is not None:
             tab.installEventFilter(self)
-            self.page.navigation_request.connect(self.request)
-            self.page.loadFinished.connect(self.finish)
+            self.page.loadingChanged.connect(self.loading_changed)
             self.page.renderProcessTerminated.connect(self.clear)
+            if self.page.isLoading():
+                self.start()  # Selected, restored or installed partway through a load.
 
-    def request(self, nav):
-        if not nav.is_main_frame or not nav.accepted:
-            return
-        if nav.navigation_type == nav.Type.reload:
-            self.hold.stop()
-            self.age.start()
-            self.frame = 0
-            self.center()
-            self.raise_()
-            self.show()
-            self.update()
-        elif nav.navigation_type != nav.Type.redirect:
+    def loading_changed(self, info):
+        # WebEngine starts a load for the main frame, not anchor or iframe
+        # navigation. Redirects continue that load; even cached loads get an
+        # explicit start (isLoading() may already be false on delivery).
+        status = info.status()
+        if status == _Load.LoadStartedStatus:
+            self.start()
+        elif status == _Load.LoadSucceededStatus:
+            self.finish()
+        elif not self.page.isLoading():  # Don't clear a newer load for a late stop/error.
             self.clear()
+
+    def start(self):
+        self.hold.stop()
+        if not self.isHidden():
+            return  # Preserve the running loop on overlapping navigations.
+        self.age.start()
+        self.frame = 0
+        self.center()
+        self.raise_()
+        self.show()
+        self.update()
 
     def finish(self):
         if self.isHidden() or self.page.isLoading():
@@ -130,7 +145,7 @@ class _ReloadRing(QWidget):
     def dispose(self):
         self.select(None)
         self.motion.changed.disconnect(self.sync_motion)
-        self.browser.current_tab_changed.disconnect(self.select)
+        self.tabs.currentChanged.disconnect(self.select_current)
         self.deleteLater()
 
 
