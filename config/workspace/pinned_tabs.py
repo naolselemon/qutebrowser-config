@@ -52,15 +52,15 @@ def _load_window(self, window):
         blank['active'] = True
         # Preserve saved order within each group when upgrading an older session.
         tabs.sort(key=lambda data: not (_saved_entry(data) or {}).get('pinned'))
-    if not original_order:
-        return _load_window._pinned_original(self, window)
     # Pin sorting and lazy blank creation can change indexes during restore.
     # Match the actual native tabs to their original records, never by URL.
-    self._zen_loading_tabs = loaded = {}
+    self._zen_loading_tabs = loaded = {} if original_order else None
     try:
         _load_window._pinned_original(self, window)
     finally:
         del self._zen_loading_tabs
+    if not original_order:
+        return
     restored = [loaded[id(record)] for record in original_order]
     win = objreg.window_registry[restored[0].win_id]
     for name in _LAYOUT_PARTS:
@@ -257,9 +257,13 @@ def _set_pinned(tab, pinned):
 
 
 def _insert_tab(tabs, idx, page, icon_or_text, text_or_empty=None):
-    # Links opened next to a pinned tab must not split the shelf.
-    while 0 <= idx < tabs.count() and tabs.widget(idx).data.pinned:
-        idx += 1
+    if hasattr(sessions.session_manager, '_zen_loading_tabs'):
+        # SessionManager replays saved rows through ordinary tabopen().
+        idx = tabs.count()
+    else:
+        # The pinned prefix includes folder members even when they are folded.
+        while 0 <= idx < tabs.count() and tabs.widget(idx).data.pinned:
+            idx += 1
     return _insert_tab._pinned_original(tabs, idx, page, icon_or_text, text_or_empty)
 
 
