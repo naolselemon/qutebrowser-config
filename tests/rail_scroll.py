@@ -52,7 +52,7 @@ def exercise():
         # No extra web engines need to load a page. Unique real QIcons let us
         # locate a tab on the actual rendered surface, independently of both
         # the native and custom geometry/hit-test implementations.
-        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, related=False) for _ in range(25)]
+        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(25)]
         loose, filed, first, last = pages[0], pages[2], pages[3], pages[-1]
         for tab in pages[:3]:
             tab.set_pinned(True)

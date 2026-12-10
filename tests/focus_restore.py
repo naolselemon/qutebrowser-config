@@ -30,7 +30,7 @@ def exercise():
         run('set tabs.width 98')  # One column, enough loose pins to need a pager.
         until(lambda: bar.isVisible() and bar.width() == 98, 'Rail did not settle')
 
-        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, related=False) for _ in range(23)]
+        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(23)]
         for tab in pages[:15]:
             tab.set_pinned(True)
         docs = 'Reading/Docs'

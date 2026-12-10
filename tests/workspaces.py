@@ -220,11 +220,24 @@ def exercise():
 
         def check_regular_drag(obstacles):
             # Observe every move, not just the order after idle regrouping.
-            item = b.tabopen(background=True, related=False)
-            order = list(b.widgets())
-            assert order[-1] is item and order[-2] is blank
-            spaces = w._zen_spaces.snapshot(order)
+            before = list(b.widgets())
             selected = tabs.currentWidget()
+            cmd = w.status.cmd
+            QTest.keyClick(w.windowHandle(), 'O', Qt.KeyboardModifier.ShiftModifier)
+            until(lambda: cmd.hasFocus() and cmd.text() == ':open -t ', 'Shift+O did not open the new-tab prompt')
+            QTest.keyClicks(cmd, 'about:blank#foreground')
+            QTest.keyClick(w.windowHandle(), Qt.Key.Key_Return)
+            until(lambda: tabs.count() == len(before) + 1, 'New foreground tab did not open')
+            foreground = tabs.currentWidget()
+            assert list(b.widgets()) == [*before[:-1], foreground, blank]
+            tabs.setCurrentWidget(selected)
+            run('open --related --bg about:blank#link')
+            item = tabs.widget(len(before) - 1)
+            assert list(b.widgets()) == [*before[:-1], item, foreground, blank]
+            assert tabs.currentWidget() is selected
+            b.close_tab(foreground)
+            order = list(b.widgets())
+            spaces = w._zen_spaces.snapshot(order)
             handle = w.windowHandle()
             left = Qt.MouseButton.LeftButton
             guide = bar._zen_rail_drop_guide
@@ -248,12 +261,12 @@ def exercise():
                 QTest.mousePress(handle, left, pos=src)
                 QTest.mouseMove(handle, dst)
                 dest = row(blank)
-                dst = bar.mapTo(w, QPoint(dest.center().x(), dest.top() + 2))
+                dst = bar.mapTo(w, QPoint(dest.center().x(), dest.bottom() - 2))
                 QTest.mouseMove(handle, dst)
                 until(guide.isVisible, 'No legal drop guide')
                 assert not moves and guide.geometry().top() >= dest.top()
                 QTest.mouseRelease(handle, left, pos=dst)
-                assert list(b.widgets()) == [*order[:-2], item, blank] and len(moves) == 1
+                assert list(b.widgets()) == [*before, item] and len(moves) == 1
                 assert tabs.currentWidget() is selected and w._zen_spaces.snapshot(b.widgets()) == spaces
             finally:
                 bar.tabMoved.disconnect(moved)
@@ -553,6 +566,10 @@ def exercise():
         logos = objreg.window_registry[(set(objreg.window_registry) - old_windows).pop()]
         view = logos.tabbed_browser.widget
         rail = view.tab_bar()
+        expected = [r['history'][0]['title'] for r in records if not r['history'][0].get('pinned')]
+        assert [view.page_title(i) for i in range(view.count()) if not view.widget(i).data.pinned
+                and hasattr(view.widget(i), '_pinned_restore')] == expected[1:]
+        assert not hasattr(view.currentWidget(), '_pinned_restore'), 'Restore did not select the saved blank'
         sleepers = {entry['url']: tab for tab in logos.tabbed_browser.widgets()
                     for entry in getattr(tab, '_pinned_restore', {}).get('history', []) if entry.get('active')}
         assert sleepers.keys() == {map_url.toString(), branded_pin, branded_row, github, lookalike,

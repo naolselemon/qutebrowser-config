@@ -28,6 +28,8 @@ c.window.transparent = True
 
 # Compact rail: reveal at the window edge or briefly while switching tabs.
 c.tabs.position = 'left'
+c.tabs.new_position.unrelated = 'first'
+c.tabs.new_position.related = 'first'
 c.tabs.width = 186
 c.tabs.favicons.scale = 0.95
 c.tabs.show = 'switching'

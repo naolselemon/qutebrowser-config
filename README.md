@@ -102,7 +102,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 | Keys | Action |
 | :--- | :--- |
-| <kbd>o</kbd> / <kbd>O</kbd> | Open a URL or search in this tab / a new tab. |
+| <kbd>o</kbd> / <kbd>O</kbd> | Open here / in a new tab. New tabs appear above older tabs, below pins and Spaces. |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit this URL / start a new tab. Also works in insert mode. |
 | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
 | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
