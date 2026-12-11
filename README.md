@@ -149,16 +149,16 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | Keys or command | Action |
 | :--- | :--- |
 | `:space-create Work/Docs` | Create `Docs` inside `Work`, including missing parents. Use `:space-create Work` for a top-level folder. |
-| `:space-add Work/Docs` | Move this tab into the folder, pinning it if needed. A split pair moves together. |
+| `:space-add Work/Docs` | Move this tab into the folder, pinning it if needed. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>r</kbd> · `:space-rename Work/Docs Guides` | Rename `Docs` to `Guides`, keeping its pins and subfolders. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>m</kbd> · `:space-move Work/Guides Research` | Move `Guides` under `Research`. Use `/` as the destination to move it to the top level. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>f</kbd> · `:space-focus Work/Docs` | Show only this folder, its pins and subfolders. Your current page stays open. |
 | **‹ Spaces** · `:space-unfocus` | Leave Folder Focus and restore the previous folds and scroll position. |
-| <kbd>,</kbd> <kbd>f</kbd> <kbd>t</kbd> · `:space-mark` | Mark or unmark the current tab. <kbd>Ctrl</kbd>+click a sidebar tab to mark it without switching, or use `:space-mark 4` for window tab 4. Split partners are marked together. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>t</kbd> · `:space-mark` | Mark or unmark the current tab. <kbd>Ctrl</kbd>+click a sidebar tab to mark it without switching, or use `:space-mark 4` for window tab 4. |
 | <kbd>Shift</kbd>+click · `:space-mark 2-5,8` | Add a range without switching pages. Ctrl-click the first tab, then Shift-click the last; folded contents are skipped. The command adds the numbered tabs directly. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>b</kbd> · `:space-file-picker` · **Pin & file…** | Choose an existing folder for all marked tabs in this window, or file directly with `:space-file Work/Docs`. Unpinned tabs become pins. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>l</kbd> · `:space-unfile` · **Remove from Space** | Move marked folder tabs to the end of the loose pins. Loose pins and ordinary tabs stay put. |
-| <kbd>,</kbd> <kbd>f</kbd> <kbd>u</kbd> · `:space-unpin` · **Unpin** | Move marked pins, including folder tabs, to the start of the ordinary tabs. Nothing closes; split partners stay together. |
+| <kbd>,</kbd> <kbd>f</kbd> <kbd>u</kbd> · `:space-unpin` · **Unpin** | Move marked pins, including folder tabs, to the start of the ordinary tabs. Nothing closes. |
 | **Clear** · `:space-clear` | Remove this window’s marks without filing. |
 | `:space-undo` | Undo this window’s last batch, pin drop, or folder edit. One undo restores the whole batch’s positions and pin states. |
 | Click a folder heading · `:space-toggle Work` | Fold or expand the folder without switching pages. |
@@ -179,7 +179,9 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
 | `:split-separate` | Return both panes to their own tabs without reloading. |
 
-Pair two unpinned tabs, two loose pins, or two pins in the same folder. `:tab-split` and `:tab-unload` count **all** window tabs from 1, including folded pins and hidden split partners. `:pinned-tab-focus` uses **pin** numbers instead.
+Split a pin with an unpinned tab in either direction. Each keeps its place; you can mark or file either pane independently. Splits created within one group still mark and move together. Two pins must share a folder or both be loose. Without a target, `:tab-split` prefers the current group.
+
+`:tab-split` and `:tab-unload` count **all** window tabs from 1, including folded pins and hidden partners. `:pinned-tab-focus` counts only pins.
 
 ### Research
 
