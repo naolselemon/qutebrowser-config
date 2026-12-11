@@ -1,219 +1,156 @@
 # Veto
 
+Veto is an optional ad blocker for qutebrowser. It blocks requests, popups, and redirects that match your rules. Page filters can also hide ads without blocking a request.
+
 > A click is a choice, not a blank check.
 
-[Command reference](../README.md#veto-commands)
+[Setup](#set-up-a-rule-list) · [Everyday use](#everyday-use) · [Local rules](#local-rules) · [Recovery](#snapshots-and-recovery) · [All commands](../README.md#veto-commands)
 
 ## Set up a rule list
 
-**New profiles use stock blocking.** A profile with a validated installed Veto
-snapshot uses Veto instead at the next launch, before the first page loads.
-No list is fetched at startup. Run `:veto-stock` to stay on stock across restarts.
-To try it without changing everyday browsing, open a disposable profile:
+New profiles use qutebrowser’s stock blocker. To try Veto without changing your everyday profile, start with the [temporary-profile walkthrough](../README.md#2-preview-in-a-temporary-profile).
 
-```sh
-qutebrowser --temp-basedir --config-py "$PWD/config/config.py"
-```
+1. **Choose a list.** In a regular window, run `:veto-status` and open **Details** to find the path to `veto.txt`. In the same directory, create `veto-sources.txt`. Each line is a name and a URL. For HaGeZi Light, paste this line:
 
-**Subscriptions are opt-in.** Create `veto-sources.txt` beside `veto.txt`.
-Give each list a short, unique name and an HTTPS URL. For example:
+   ```text
+   hagezi-light https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt
+   ```
 
-```text
-hagezi-light https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/light.txt
-```
+2. **Install it.** Run `:veto-update`. When it finishes, `:veto-subscriptions` shows which lists were installed or why an update failed. Downloading a list doesn’t switch the active blocker in the current session.
+3. **Switch to Veto.** Run `:veto-adopt`, then `:veto-status`. Look for **Veto on · stock off**. To switch back now and on future launches, run `:veto-stock`. Your rules stay installed.
 
-Run `:veto-update` in a **regular** window, then `:veto-subscriptions` for the
-result. Downloading lists does **not** switch blockers mid-session. Updates fetch the configured
-lists as one batch, combine them with the optional local `veto.txt`, and check
-the whole policy before installing anything. `:veto-why` identifies the
-winning source by its name and original line number. Remove a source by editing
-the manifest and updating again; an empty manifest removes all subscriptions
-only if the local file still provides rules.
+<details>
+<summary>Which list formats work?</summary>
 
-Use UTF-8 filter lists beginning with an Adblock header such as `[Adblock Plus]`,
-not a hosts file or HTML download page. Rules must fit Veto’s supported subset;
-an unsupported modifier, preprocessor directive or scriptlet rejects the update
-instead of silently changing its meaning. Use `#` or `!` for whole-line manifest
-comments. Limits: eight lists, 8 MiB per response, 24 MiB and 30 seconds per
-download batch. Qt Network uses the application proxy policy; no browser cookies.
-Redirects must stay on the same origin. Plain HTTP is allowed only for literal
-loopback IPs (local mirrors).
+Use a UTF-8 Adblock list that starts with a header such as `[Adblock Plus]`, not a hosts file. Veto validates all lists together with your optional `veto.txt`. Unsupported rules reject the whole update; the working snapshot stays in place.
 
-Once the update succeeds, use `:veto-adopt` to switch now. `:veto-stock` switches back without deleting the rules. For a session-only test, turn stock off with `:set --temp content.blocking.enabled false`, then run `:veto-on`.
+- Give each source a unique name. `#` and `!` start whole-line comments in `veto-sources.txt`.
+- Use HTTPS. Redirects must stay on the same origin. Plain HTTP works only for literal loopback IPs. Downloads follow the application proxy policy and send no browser cookies.
+- Limits: eight lists, 8 MiB each, 24 MiB total, 30 seconds per batch.
+- To unsubscribe, remove the line and run `:veto-update`. To remove every subscription, keep at least one valid local rule.
+
+</details>
+
+<a name="inspect-a-decision-or-retry-a-navigation"></a>
+
+## Everyday use
+
+**Why would this be blocked?** From the page you’re investigating, run `:veto-why ads.example.org script`. This checks the rules without sending a request. Open **Details** to see the source file, line number, and matching filter. Here’s what that looks like with one local rule:
+
+<img src="../assets/veto-why.png" width="348" alt="Veto would block this script. Details show the matching rule: veto.txt:1 ||ads.example.org^.">
+
+| When you want to… | What to do |
+| :--- | :--- |
+| Let a login popup through | Run `:veto-allow-once`, then repeat the click within 30 seconds. Only that destination in this tab gets a retry. |
+| Check whether Veto broke a page | Run `:veto-pause` and reload. Run `:veto-resume` and reload to turn filtering back on for that hostname. |
+| Find out why something is hidden | Run `:veto-why URL cosmetic` for CSS or `:veto-why URL scriptlet` for a scriptlet. Use the affected frame’s URL. |
+| Watch matches without blocking | In a regular window, run `:veto-observe`, browse, then read `:veto-observations`. Stock can still block. |
+
+<details>
+<summary>Retry limits and private windows</summary>
+
+A retry is specific to a tab, site, destination, and event type. With an explicit URL, `:veto-allow-once URL redirect` permits one redirect; omitting the type means `popup`. Path and query must match; fragments are ignored. The grant expires after one use, 30 seconds, a successful new page load, or a rules reload. It doesn’t allow the next redirect or override a separate network block.
+
+Regular and private windows share the rules and blocker mode, **not** site pauses. Veto keeps no request history. Observation counts regular-profile matches only and resets when the mode or rules change. Private diagnostics stay in the invoking window.
+
+</details>
 
 ## Local rules
 
-Run `:veto-status` to find the profile’s `veto.txt`. Put one filter per
-line; empty lines and `!` comments are ignored. For example:
+Put one filter per line in `veto.txt`. Run `:veto-reload` to apply edits without downloading lists, then reload the page. A bad edit leaves the working rules in place. These examples use reserved domains, not a bundled blocklist.
 
 ```text
 ||ads.example.org^
 @@||images.ads.example.org^
+```
+
+The first line blocks `ads.example.org` and its subdomains. The second lets `images.ads.example.org` through: a matching `@@` exception wins over a block.
+
+**No subscription?** You can test a nonempty `veto.txt` on its own. Run `:set --temp content.blocking.enabled false`, then `:veto-on`. When you’re done, run `:veto-off` and `:set --temp content.blocking.enabled true` to restore stock for the session.
+
+<details>
+<summary>Request patterns, popups, and redirects</summary>
+
+```text
 /metrics/collect^$xhr,third-party,domain=news.example|~account.news.example
 ||offers.example^$popup,domain=news.example
 ||bounce.example^$redirect,third-party
 ```
 
-The first two rules block a host and its subdomains except the image host. The
-third blocks cross-site fetch/XHR requests containing `/metrics/collect` followed
-by a separator or the end of the URL, from `news.example` pages but not its
-`account` subdomain. These are examples, not a bundled blocklist.
+The first rule blocks cross-site fetch/XHR requests to a matching path from `news.example`, except its `account` subdomain. The others block an `offers.example` popup opened from `news.example` and a cross-site top-level redirect to `bounce.example`.
 
-- **URL patterns:** case-insensitive ASCII substrings; `*` matches any text,
-  `^` a separator or end, and `|` anchors the start or end. `||` anchors a DNS
-  name on a label boundary. Use punycode for international hosts. Paths match
-  the encoded URL, including non-default ports and query strings but not
-  credentials or fragments. `||host:8080/path` targets an explicit port.
-- **Modifiers** after `$` are comma-separated. Resource types include `script`,
-  `image`, `stylesheet`, `font`, `xmlhttprequest` (`xhr`), `document`, `subdocument`,
-  `object`, `media`, `ping`, `websocket`, `csp_report`, and `other`. Prefix a type
-  with `~` to exclude it. `domain=` restricts the **first-party page**, not the
-  destination; separate domains with `|` and prefix exclusions with `~`.
-- **Party:** `first-party` / `third-party` compare registrable domains (including
-  private suffixes) using the system `libpsl.so.5`. Only lists with party rules
-  need that library. IPs and single-label hosts use exact identity. Unknown
-  context never satisfies a restriction that depends on it.
-- **Decisions:** matching `@@` exceptions beat blocks. Veto supports a subset
-  of network and page filters, not arbitrary ABP lists: unsupported syntax
-  (including raw regex or unknown modifiers) rejects the whole candidate rather
-  than silently broadening a rule.
-- **Popups and redirects:** the last two examples stop a new window to
-  `offers.example` opened from `news.example`, and a cross-site top-level redirect
-  to `bounce.example`. An initially blank popup is checked at its first HTTP(S)
-  destination. Ordinary links, login windows and payment hops are not blocked
-  just because they change sites. Use `@@` with the same event type for a narrow
-  exception. Event rules are separate from network filters: they do not apply to
-  subresources, cannot be negated or mixed with resource types, and do not
-  rewrite URLs. Qt's own popup settings and normal network rules still apply.
+- **Patterns:** `*` matches any text, `^` a separator or the end, `|` the start or end, and `||` a hostname boundary. Matching uses case-insensitive ASCII and encoded URLs, including ports and queries but not credentials or fragments. Use punycode for international hosts.
+- **Modifiers:** After `$`, separate types and conditions with commas. Types include `script`, `image`, `stylesheet`, `font`, `xhr` (`xmlhttprequest`), `document`, `subdocument`, `object`, `media`, `ping`, `websocket`, `csp_report`, and `other`. Prefix a type with `~` to exclude it. `domain=` names the originating page, not the destination.
+- **Party:** `first-party` and `third-party` compare registrable domains, including private suffixes, using `libpsl.so.5`. IPs and single-label hosts use exact identity. Unknown context doesn’t satisfy a party restriction.
+- **Navigation:** Popup and redirect filters are separate from request types; don’t mix or negate them. A blank popup is checked at its first HTTP(S) destination. Crossing sites alone doesn’t trigger a block. Use `@@` with the same event type for an exception. Qt popup settings and network filters still apply.
+
+</details>
 
 ### Page filters and scriptlets
-
-**Page filters** use the document’s own hostname, including inside HTTP(S)
-iframes. For example:
 
 ```text
 news.example##.sponsored
 help.news.example#@#.sponsored
+```
+
+Hide `.sponsored` on the news site, even when it appears after load, but keep it visible on the help site. Each HTTP(S) frame uses its own hostname. A network `@@` exception doesn’t turn off page filters.
+
+<details>
+<summary>Supported selectors and scriptlets</summary>
+
+Use tags, classes, IDs, attribute presence or equality, and descendant or child combinators. A bare `##` selector is global. To narrow it, list domains separated by commas and use `~` for exclusions. Procedural selectors and arbitrary styles aren’t supported.
+
+```text
 news.example##+js(remove-class, ad-layout, #article)
 news.example##+js(set-attr, #article, data-compact, true)
 help.news.example#@#+js(set-attr, #article, data-compact, true)
 ```
 
-The stylesheet hides `.sponsored` even when the site inserts it later. The
-first exception leaves it visible on `help.news.example`. A bare `##` selector
-is global; scope it with comma-separated domains and `~` exclusions. Supported
-CSS: tags, classes, IDs, ordinary attribute presence/equality, descendant and
-child combinators. No procedural selectors or arbitrary styles. A network `@@`
-exception does not disable page filters.
+Scriptlets are bundled functions, not downloaded JavaScript. They require an explicit positive hostname and run in an isolated world. `remove-class` takes a class token, an optional `.class` or `#id` selector, and optional `stay` or `complete` behavior. `set-attr` accepts a `.class` or `#id`, a lowercase `data-*` attribute, and an empty value, a boolean, or an integer from 0 to 32767. An exact `#@#+js(...)` exception wins. [Scriptlet sources and license](../config/veto/vendor/SOURCES.txt).
 
-Scriptlets require an explicit positive hostname. Rules supply arguments, not
-code: `remove-class` accepts one class token, an optional `.class`/`#id` selector
-and optional `stay`/`complete`; `set-attr` accepts a `.class`/`#id`, a lowercase
-`data-*` attribute and an empty, boolean or integer value from 0 through 32767.
-Exact `#@#+js(...)` exceptions win. Both run once per matching HTML document
-in an isolated JavaScript world; subsequent DOM observations are the scriptlet’s
-own behavior. No trusted-only functions, main-world scripts or downloaded code.
-[Source pin, modifications and license](../config/veto/vendor/SOURCES.txt).
+</details>
 
 ## Snapshots and recovery
 
-Veto keeps the current and previous validated source sets in the profile’s
-data directory (`veto/subscriptions.sqlite3`). A failed or interrupted update
-leaves both intact. An unchanged update does not use up the rollback slot.
-On restart Veto verifies the installed sources and loads their versioned compiled
-matcher cache. If the cache is missing, damaged or out of date, it rebuilds it
-from those sources offline. Unpublished local edits never enter through the cache.
-If the active policy cannot be read or compiled but the previous one is valid,
-`:veto-status` reports that fallback. Without a usable snapshot Veto leaves stock
-alone. Automatic cutover also leaves stock alone when blocking is explicitly
-disabled, stock has a URL whitelist or site-specific blocking settings, or the
-profile opted out with `:veto-stock`.
+| What happened? | What to do |
+| :--- | :--- |
+| An update was rejected | Open `:veto-subscriptions` and read **Details**. Correct the source and retry. The old rules are still active. |
+| A valid update broke a site | Run `:veto-rollback` in a regular window. It restores the previous installed rules offline without overwriting `veto.txt`. |
+| Veto reports **previous snapshot** at startup | The current snapshot was unreadable. Veto is using the previous one; `:veto-rollback` makes that choice permanent. |
+| You want stock but Veto’s commands are unavailable | Create an empty `veto-stock` beside `veto.txt` and restart qutebrowser. |
 
-Use a regular window to change the saved blocker, install or roll back a
-snapshot, reload an installed snapshot, or start observation. If Veto is
-unavailable, create an empty `veto-stock` beside `veto.txt` and restart to use stock.
+Veto keeps two snapshots in the profile’s data directory at `veto/subscriptions.sqlite3`. On launch it verifies the saved sources and loads the compiled matcher. A missing or stale cache is rebuilt offline. Unchanged updates don’t consume the rollback slot.
 
-## Inspect a decision or retry a navigation
-
-Use `:veto-why https://cdn.example/metrics/collect xhr` to inspect a request without sending it. For a frame’s page filters, use `cosmetic` or `scriptlet` instead of `xhr`. With `:veto-allow-once URL [popup|redirect]`, only the exact path and query match; fragments are ignored. The default type for an explicit URL is `popup`.
-
-Veto command notifications show a short result. Use **Details** on a status or
-diagnostic toast to see the matching rule, list, or snapshot without filling
-the screen. A reload or update replaces its progress toast with the outcome.
-
-The rules and on/off mode are shared in-process. Site pauses stay in memory on
-their owning WebEngine profile: private and regular windows do not share them.
-Veto keeps no request history; private diagnostics appear only in the invoking window.
-Observe counts only rule hits delivered to the regular profile, excluding paused
-sites. There are no counts for private requests or missed upstream events, and
-there is no per-request timing in the live blocker. A mode or ruleset change
-discards the tally. Use `:veto-why URL cosmetic` or `scriptlet` to inspect page rules.
-Navigation denials show a notice only in the originating window. A retry is
-bound to the originating tab, site, event type and destination. It expires after
-one use, after 30 seconds, on a successful new page load, or when the rules are
-reloaded. Allowing one hop does not grant the rest of a redirect chain or bypass
-a separate network block.
-
-After changing enforcement or observe mode, pausing/resuming, or reloading rules, **reload the
-page** to apply the new policy to the existing document and its frames. Veto
-does not try to reverse JavaScript that has already run. Pausing the top-level
-site suppresses page filters in its child frames as well, for that profile only.
+Automatic startup leaves stock settings alone if there’s no usable snapshot, you’ve opted out, blocking is explicitly disabled, or stock has a URL whitelist or site-specific settings.
 
 ## Benchmarks and pilots
 
-Run the following commands from the repository root.
+These are optional developer checks, not setup steps. Run them from the repository root.
 
-Measure matcher startup with `python tests/veto_startup.py`. To compare with your
-own installed rules, pass `--snapshot ~/.local/share/qutebrowser/veto/subscriptions.sqlite3`.
-The benchmark uses a temporary copy, alternates text compilation and cache loads
-in fresh processes, and reports median time and RAM. It does not time browser launch.
+<details>
+<summary>Measure startup or compare blocking</summary>
 
-**Reproduce the cutover check** with `python tests/veto_comparison.py`,
-`python tests/veto_latency.py`, `python tests/veto_observe.py` and
-`python tests/veto_recovery.py`. The first two require qutebrowser’s native
-`adblock` Python binding. The comparison uses three disposable profiles and
-loopback request counts. Veto must prevent more labeled unwanted loads than
-both stock backends without breaking the direct link, login popup, payment
-redirect or account request. The benchmark measures warmed matcher calls, not
-page-load time. Neither check measures public-web coverage.
+```sh
+python tests/veto_startup.py
+python tests/veto_startup.py --snapshot ~/.local/share/qutebrowser/veto/subscriptions.sqlite3
+```
 
-**Run the field pilot without switching your profile.** `python tests/veto_pilot.py`
-runs sanitized loopback replays. Add `--live` for three reviewed, public flows:
-RamoFlix → Movies, The Verge → Tech, and FirebaseUI’s **Sign In with Popup** →
-the rendered provider picker. It stops there: no credentials, form submissions,
-ad destinations, movie playback, or clicking through consent or challenges.
-Use `--site news`, `--site catalog` or `--site signin` to select a subset;
-`--rounds 1` is a smoke test, not repeatability evidence.
+The first uses a fixture; the second uses a temporary copy of your installed rules. Both compare median time and memory for text compilation versus cached restore in fresh processes, **not** whole-browser startup.
 
-Every visit starts in a fresh disposable profile. The pilot fetches StevenBlack
-and HaGeZi Light once per live run. It compares stock hosts, stock with Veto
-observing, Veto enforcing, and stock using the **same HaGeZi domains** as Veto.
-If any subscription rule cannot be represented by a hosts entry, the matched
-comparison is unavailable rather than silently dropping rules.
+`tests/veto_comparison.py` compares Veto with both stock backends in disposable profiles. It counts unwanted loads and checks that a direct link, login popup, payment redirect, and account request still work. `tests/veto_latency.py` measures warmed matcher calls. Both need qutebrowser’s `adblock` Python binding. Run `python tests/veto_observe.py` or `python tests/veto_recovery.py` to exercise observation or offline recovery.
 
-`--report field-report.json` writes a **new** JSON file with list hashes, paired
-trials, rule locations, and separate outcomes for the labeled nuisance and the
-intended flow. An absent request, a consent screen, or the harness stopping a
-popup does not count as a blocker success. The sign-in case is a breakage
-control, not an ad-blocking score. Any proposed rule for a measured list gap is
-tested on a separate seed and never added to your configuration. A live run
-returns status 2 for incomplete comparisons and still writes the report.
+</details>
 
-**Should I add a rule to `veto.txt`?** Run `python tests/veto_promotion.py` for
-an offline rehearsal. `python tests/veto_promotion.py --live --report verge.json`
-compares HaGeZi Light alone with the same snapshot plus one Verge-only script rule.
-It tests Home → Tech → the **same readable article**, twice per policy, in opposite
-orders. It will not recommend installation for a missing request, an existing
-block/exception, a different article, a consent screen, or a broken link.
+<details>
+<summary>Replay a browsing flow or evaluate a candidate rule</summary>
 
-By default both sides start with no consent choice. To make your own choice once
-in a temporary window, add `--manual-consent`, interact with the website, then
-select **Use this choice**. Only recognized first-party consent records are
-reused; closing the window cancels. Both sides start from copies of the same
-seed. Neither mode reads or changes your regular browser profile.
+```sh
+python tests/veto_pilot.py
+python tests/veto_promotion.py
+```
 
-A live **INSTALL** result prints the exact line to add manually and how to undo
-it. **DON’T INSTALL** (exit 2) explains which evidence was missing; leave your
-rules alone. Reports include the reviewed script, list hash, decisions and flow
-checks, not cookies, consent values, article URLs or history. `--report` never
-overwrites an existing file.
+Both default to offline replays in disposable profiles. The pilot’s `--live` mode checks three specific flows: RamoFlix → Movies, The Verge → Tech, and FirebaseUI sign-in → provider picker. It never enters credentials, submits a form, or follows an ad. Filter with `--site catalog`, `news`, or `signin`; `--rounds 1` is a smoke test. Stock and Veto are compared with matched domains where possible. A missing request is not proof of successful blocking.
+
+`python tests/veto_promotion.py --live --report verge.json` compares HaGeZi Light with and without one candidate rule. Both policies must reach the same readable article. With `--manual-consent`, choose once in a temporary window; the regular profile is untouched. An **INSTALL** result gives a rule and undo instructions; nothing is installed for you. Exit status 2 means the evidence is insufficient. Both tools write `--report` only to a new file.
+
+</details>
