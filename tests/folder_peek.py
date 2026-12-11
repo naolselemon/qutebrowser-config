@@ -30,7 +30,7 @@ def exercise():
         run = CommandRunner(window.win_id).run
         run('set messages.timeout 50')
         run('set tabs.show always')
-        run('set tabs.width 248')
+        run('set tabs.width 280')
         run('set tabs.position left')
         run('set tabs.tooltips true')
         run('space-create Atlas/Fieldwork')
@@ -81,7 +81,7 @@ def exercise():
         handle = window.windowHandle()
         spaces = window._zen_spaces
         peek = bar._zen_tab_peek
-        until(lambda: window.isActiveWindow() and bar.isVisible() and bar.width() == 248, 'Restored rail not ready')
+        until(lambda: window.isActiveWindow() and bar.isVisible() and bar.width() == 280, 'Restored rail not ready')
         order = list(browser.widgets())
         sleepers = [t for t in order if t.data.pinned]
         saved = spaces.snapshot(order)
@@ -128,6 +128,7 @@ def exercise():
                 assert any(image.pixel(x, y) == ink for x in range(round(36 * dpr))), ('Wrong rendered icon', title)
 
         name, badge = until(lambda: points('Atlas'), 'Atlas missing')
+        assert badge.x() > name.x() and bar._zen_rail_index(badge) == -1
         move(name)
         QTest.qWait(540)
         assert not peek.isVisible(), 'Folder label, not badge, armed the preview'

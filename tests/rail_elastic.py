@@ -28,9 +28,10 @@ def exercise():
         run('set tabs.show always')
         run('set tabs.width 218')
         run('set tabs.favicons.show always')
-        win.resize(900, 370)
+        win.resize(900, 520)  # Keep the fourth ordinary icon below the folder visible before a swipe.
         win.show()
-        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(79)]
+        # Give a three-notch burst and its coast enough travel in both directions.
+        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(99)]
         pin, tile, first, last = pages[0], pages[1], pages[2], pages[-1]
         for tab in (pin, tile):
             tab.set_pinned(True)
@@ -115,7 +116,7 @@ def exercise():
         wheel(state=phase.ScrollBegin)
         wheel(pixels=8, state=phase.ScrollUpdate)
         pull = mark(first).y() - first_at.y()
-        assert 0 < pull < 60 and row_top() == home + pull
+        assert 32 < pull < 60 and row_top() == home + pull, ('Top edge travel', pull)
         assert mark(pin) == pin_at and label('Spaces') == title_at
         assert mark(tile) == tile_at + QPoint(0, pull) and label('Elastic') == folder_at + QPoint(0, pull)
         assert bar._zen_rail_index(mark(tile)) == tabs.indexOf(tile)
@@ -124,6 +125,7 @@ def exercise():
         wheel(pixels=8, state=phase.ScrollUpdate)
         second = row_top() - home
         assert pull < second < 2 * pull, 'Further pressure must meet increasing resistance'
+        assert second <= (bar.height() - view.boundary()) // 4
         QTest.qWait(160)
         assert row_top() == home + second, 'A still finger lost the elastic surface before lift'
         wheel(pixels=-1, state=phase.ScrollUpdate)
@@ -193,7 +195,7 @@ def exercise():
         wheel(pixels=-5000, state=phase.ScrollUpdate)
         last_pulled = mark(last)
         stretch = last_at.y() - last_pulled.y()
-        assert 0 < stretch <= 32 and view.offset == grip.value() == grip.maximum()
+        assert 60 <= stretch <= 72 and view.offset == grip.value() == grip.maximum(), stretch
         assert bar._zen_rail_index(last_pulled) == tabs.indexOf(last)
         assert bar._zen_rail_index(QPoint(last_pulled.x(), bar.height() - 1)) == -1
         assert mark(pin) == pin_at and label('Spaces') == title_at
@@ -250,7 +252,8 @@ def exercise():
             wheel(pixels=sign * 60, device=pad)
             assert mark(first) == only and not view._motion.isActive(), 'Reduced-motion short rail stretched'
         report.write_text(f'First painted wheel frame: {first_frame[0]} px; full notch: {step} px. '
-                          f'Touchpad: {pad_travel} px per 10 input px. After release: down {coast[0]} px, up {coast[1]} px. '
+                          f'Touchpad: {pad_travel} px per 10 input px. Pull: {pull}→{second} px, bottom: {stretch} px. '
+                          f'After release: down {coast[0]} px, up {coast[1]} px. '
                           'Elastic limits, short lists, picking, reversal and reduced motion passed.\nPASS\n')
     except BaseException:
         report.write_text(traceback.format_exc())

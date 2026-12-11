@@ -140,14 +140,15 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 ### Spaces and subfolders
 
-- **Reveal the sidebar:** In compact mode, hover at the left window edge. Move back onto the page or click a tab to hide the sidebar. Folding folders or marking tabs keeps it open.
-- **Navigate:** Scroll or drag the edge handle. Click a folder station to jump there, **Spaces** to return to the top, or the small favicon and arrow to reveal the current tab. None of these switches pages.
-- **Scroll:** Spin the wheel to coast, or drag the edge handle. The selected tab stays selected. When scrolling settles, the row under the pointer highlights without opening a preview. Loose pins stay put; short lists stretch too. Reduced motion skips coast and stretch.
+- **Sidebar:** Hover at the left edge to reveal it. Up to three pins share each row evenly. Open a Space for tab titles, or fold it for a preview.
+- **Controls:** Use **+** beside Spaces to create a folder, **…** to manage folders, or **+** beside Tabs to open a page. The magnifier finds open tabs.
+- **Navigate:** Scroll or drag the edge handle. Click a breadcrumb to jump to a folder, **Spaces** to return to the top, or the small favicon and arrow to reveal the current tab.
 - **Peek or file:** Hover over a folded folder’s **count** to see its tabs. While dragging a pin, hold over a folded folder to open it temporarily. Drop on the heading to append or at the slot marker to choose a position; <kbd>Esc</kbd> cancels the drag.
-- **Sound in a folded Space:** Click the speaker beside the count to see and mute audible tabs in that folder or its subfolders. The speaker disappears when the folder is quiet.
+- **Sound:** Click the waveform beside a folded Space’s count to find and mute tabs playing audio, including those in subfolders.
 
 | Keys or command | Action |
 | :--- | :--- |
+| **… → Pin rows…** · `:pin-rows 1 2 3` | Set loose pins per row, top to bottom. Extra rows fill automatically. Saved per window; `:pin-rows auto` resets. |
 | `:space-create Work/Docs` | Create `Docs` inside `Work`, including missing parents. Use `:space-create Work` for a top-level folder. |
 | `:space-add Work/Docs` | Move this tab into the folder, pinning it if needed. |
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>r</kbd> · `:space-rename Work/Docs Guides` | Rename `Docs` to `Guides`, keeping its pins and subfolders. |

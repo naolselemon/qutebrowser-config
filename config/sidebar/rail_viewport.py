@@ -20,12 +20,14 @@ from qutebrowser.qt.widgets import (
 
 _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER = (
     MainWindow._zen_rail_metrics
-) = (6, 17, 9, 41, 60, 31)
+) = (11, 9, 8, 48, 54, 56)
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
+_TABS_HEADER = MainWindow._zen_tabs_header = 50
 _TITLE_END = _SPACES_HEADER - 5  # Leave a paper gutter before the first scrolling heading.
 _PAGER_HEIGHT = 22
 _WHEEL_GAIN, _TOUCHPAD_GAIN = 21.6, 15.
 _SPRING_RATE = 1 / 34.  # Per millisecond.
+_RECOIL_RATE = 1 / 48.  # A gentler settle after releasing the edge.
 _COAST_MS = 105.  # Release tail of a wheel burst; touchpads supply their own inertia.
 
 
@@ -265,10 +267,8 @@ class _RailViewport(QObject):
         self._cabinet = self._boundary = 0
         self.route = ''  # Canonical path at the seam; labels alone are not identities.
         self.stations = None
-        self.stack_depth = 0.0
         self._seam_start = self._seam_stop = self._tail = 0
-        self._indexed_before = None
-        self._header_offsets = {}
+        self._last_before = None
         self._start = self._capacity = self._rows = 0
         self._pager = None
         self._handle = None
@@ -294,16 +294,6 @@ class _RailViewport(QObject):
         self._motion.setTimerType(Qt.TimerType.PreciseTimer)
         self._motion.setInterval(16)
         self._motion.timeout.connect(self._advance)
-        self.inlet_activity = 0.
-        self._inlet_hold = QTimer(self)
-        self._inlet_hold.setSingleShot(True)
-        self._inlet_hold.setInterval(100)  # Bridge the gaps between wheel or trackpad samples.
-        self._inlet_close = QVariantAnimation(self)
-        self._inlet_close.setStartValue(1.)
-        self._inlet_close.setEndValue(0.)
-        self._inlet_close.setDuration(120)
-        self._inlet_close.valueChanged.connect(self._settle_inlet)
-        self._inlet_hold.timeout.connect(self._inlet_close.start)
         self._layout = QTimer(self)
         self._layout.setSingleShot(True)
         self._layout.timeout.connect(self.refresh_layout)
@@ -327,9 +317,6 @@ class _RailViewport(QObject):
 
     def boundary(self):
         return self._boundary
-
-    def fold_top(self):
-        return max(0, self._boundary - 13)
 
     def body_shift(self):
         return self._removed + self._drawn
@@ -396,55 +383,16 @@ class _RailViewport(QObject):
             return band.bottom() + 1 - _SHELF_TAIL - _FOLDER_HEADER * len(spaces.after)
         return band.top() + (_SPACES_HEADER if index == spaces.header_anchors[0] else 0)
 
-    def _index_strips(self, spaces):
-        # Spaces publishes a fresh `before` map whenever the grid or headings
-        # change. Resizes and selection reveals generally reuse the same index.
-        if self._indexed_before is spaces.before:
-            return
-        self._indexed_before = spaces.before
-        self._header_offsets.clear()
-        headings = 0
-        for index in spaces.header_anchors:
-            row = bisect_left(spaces.paint_rows, index, spaces.loose_rows, key=lambda entry: entry[0][0])
-            self._header_offsets[index] = headings + row - spaces.loose_rows, row
-            headings += len(spaces.before[index])
-
-    def _row_interval(self, y, start, stop, rank, first, last, index_at, path):
-        """Find the one painted row (or the gap between two), without materializing rectangles."""
-        shift = self.body_shift()
-        seam = y - shift
-        rect = self.bar._zen_rail_rect
-        n = first + bisect_left(range(first, last), seam, key=lambda i: rect(index_at(i)).bottom())
-        rank += n - first
-        if n < last:
-            row = rect(index_at(n))
-            if row.top() <= seam:
-                return row.top() + shift, row.bottom() + 1 + shift, rank, True, path
-            stop = row.top() + shift
-        if n > first:
-            start = rect(index_at(n - 1)).bottom() + 1 + shift
-        return start, stop, rank, False, path
-
-    def _seam_interval(self, spaces, y):
-        """Return [start, stop), completed item count, crossing-item flag and canonical folder."""
-        anchors, rows = spaces.header_anchors, spaces.paint_rows
+    def _route_interval(self, spaces, y):
+        """Cache the entire range with the same breadcrumb, not each passing tab."""
+        anchors = spaces.header_anchors
         if y >= self._tail:
             # Trailing empty headings and the shelf tail can share the last
             # pin's native band. With no pins, the first ordinary band hosts them.
             start, entries = self._tail, spaces.after
-            rank = len(spaces.heading_slots) + len(rows) - spaces.loose_rows - len(entries)
             end = start + len(entries) * _FOLDER_HEADER
             if y >= end:
-                if getattr(spaces, 'focus_root', None) is not None:
-                    # Even an ordinary padding host is not an ordinary row here.
-                    return end, float('inf'), rank + len(entries), False, ''
-                visible = spaces.visible_indices
-                first = bisect_left(visible, spaces.pin_total)
-                stop = len(visible)
-                if visible[-1] >= self.bar.count():  # A close can precede the queued regroup.
-                    stop = bisect_left(visible, self.bar.count(), first)
-                return self._row_interval(y, end, float('inf'), rank + len(entries),
-                                          first, stop, visible.__getitem__, '')
+                return end, inf, ''
         else:
             def strip_top(index):
                 return self.heading_strip_top(index, self.band(index))
@@ -452,41 +400,31 @@ class _RailViewport(QObject):
             n = bisect_right(anchors, y, key=strip_top)
             stop = strip_top(anchors[n]) if n < len(anchors) else self._tail
             if not n:
-                return 0, stop, 0, False, ''
+                return -inf, stop, ''
             index = anchors[n - 1]
             start, entries = strip_top(index), spaces.before[index]
-            rank, first = self._header_offsets[index]
             end = start + len(entries) * _FOLDER_HEADER
             if y >= end:
-                last = self._header_offsets[anchors[n]][1] if n < len(anchors) else len(rows)
                 path, count = entries[-1]
-                return self._row_interval(y, end, stop, rank + len(entries), first, last,
-                                          lambda i: rows[i][0][0],
-                                          path if count and not spaces.is_folded(path) else '')
+                return end, stop, path if count and not spaces.is_folded(path) else ''
         slot = (y - start) // _FOLDER_HEADER
         start += slot * _FOLDER_HEADER
-        return start, start + _FOLDER_HEADER, rank + slot, True, entries[slot][0].rpartition('/')[0]
+        return start, start + _FOLDER_HEADER, entries[slot][0].rpartition('/')[0]
 
     def _sync_header(self, spaces, *, layout=False):
+        if self.stations is not None:
+            y = self._tabs_top
+            self.stations.place_tabs(None if y is None else y - self.body_shift())
         previous = self.route
         if not self.bar.vertical or not getattr(spaces, 'visible_indices', ()):
-            changed = bool(self.route or self.stack_depth)
-            self.route, self.stack_depth = '', 0.0
-            if self.stations is not None and (layout or previous):
-                self.stations.place()
-            return changed
-        y = self._boundary + self.body_shift()
-        if not self._seam_start <= y < self._seam_stop:
-            (self._seam_start, self._seam_stop, self._rank, self._crossing,
-             self.route) = self._seam_interval(spaces, y)
+            self.route = ''
+        else:
+            y = self._boundary + self.body_shift()
+            if not self._seam_start <= y < self._seam_stop:
+                self._seam_start, self._seam_stop, self.route = self._route_interval(spaces, y)
         changed = previous != self.route
         if self.stations is not None and (layout or changed):
             self.stations.place()
-        depth = float(self._rank)
-        if self._crossing and self._preference and self._preference.enabled:
-            depth += (y - self._seam_start) / (self._seam_stop - self._seam_start)
-        changed |= depth != self.stack_depth
-        self.stack_depth = depth
         return changed
 
     def _heading_top(self, path):
@@ -543,9 +481,9 @@ class _RailViewport(QObject):
             sound.sync_folders()
         visible = getattr(spaces, 'visible_indices', ())
         self._seam_start = self._seam_stop = 0
+        self._tabs_top = None
         if not bar.vertical or not visible:
-            self._indexed_before = None
-            self._header_offsets.clear()
+            self._last_before = None
             if self._pager is not None:
                 self._pager.hide()
             self._start = self._capacity = self._rows = 0
@@ -596,10 +534,10 @@ class _RailViewport(QObject):
         self._limit = max(0, end - self._removed - height)
         # A short list can yield without acquiring a logical scroll range.
         # Keep at least half of a lone row on screen; a fixed-only shelf stays put.
-        self._edge_cap = max(0., min(32., (height - self._boundary) * .12, (end - fixed) * .5))
+        self._edge_cap = max(0., min(72., (height - self._boundary) * .22, (end - fixed) * .5))
         self._start = min(self._start, rows - 1) // capacity * capacity if capacity else 0
-        strips_changed = spaces.before is not self._indexed_before
-        self._index_strips(spaces)
+        strips_changed = spaces.before is not self._last_before
+        self._last_before = spaces.before
         if not folders:
             self._tail = fixed
         elif section_closed:
@@ -608,6 +546,9 @@ class _RailViewport(QObject):
             self._tail = self.heading_strip_top(None, self.band(spaces.last))
         else:
             self._tail = cabinet + _SPACES_HEADER + _FOLDER_HEADER * len(spaces.before[spaces.first])
+        regular = getattr(spaces, 'first_regular', -1)
+        if 0 <= regular < bar.count():
+            self._tabs_top = bar._zen_rail_rect(regular).top() + self.body_shift() - _TABS_HEADER
         if not self._edge_cap:
             self._jump(0)
         elif strips_changed or old_boundary != self._boundary or old_limit != self._limit or anchor is not None:
@@ -735,16 +676,6 @@ class _RailViewport(QObject):
                 return
             (self._glide_to if glide else self._jump)(value)
 
-    def _settle_inlet(self, activity):
-        self.inlet_activity = activity
-        top = self.fold_top()
-        self.bar.update(0, top, self.bar.width(), self._boundary + 24 - top)
-
-    def _stop_inlet(self):
-        self._inlet_hold.stop()
-        self._inlet_close.stop()
-        self.inlet_activity = 0.
-
     def _move(self, value):
         self._position = max(0., min(value, self._limit))
         self._pull = value - self._position
@@ -759,17 +690,7 @@ class _RailViewport(QObject):
             self._drawn = drawn
             spaces = getattr(self.bar, '_zen_spaces', None)
             changed = self._sync_header(spaces)
-            top = self._boundary
-            if spaces is not None and spaces.names:
-                top = self._cabinet if changed else self.fold_top()
-                # All input paths meet here, after rounding and clamping. A held
-                # thumb, empty wheel phase or unchanged layout is not movement.
-                if self.stack_depth % 1:
-                    self._inlet_close.stop()
-                    self.inlet_activity = 1.
-                    self._inlet_hold.start()
-                elif self.inlet_activity:
-                    self._stop_inlet()
+            top = self._cabinet if changed else self._boundary
             self.bar.update(0, top, self.bar.width(), max(0, self.bar.height() - top))
 
     def _cancel_coast(self):
@@ -779,7 +700,7 @@ class _RailViewport(QObject):
 
     def _resist(self, travel, held=0.):
         cap = self._edge_cap
-        return copysign(cap - (cap - held) * exp(-(abs(travel) - held) / (cap * 2.5)), travel)
+        return copysign(cap - (cap - held) * exp(-(abs(travel) - held) / (cap * 1.8)), travel)
 
     def _jump(self, value):
         self._cancel_coast()
@@ -820,7 +741,7 @@ class _RailViewport(QObject):
             self._target, self._carry = target, rest
         target = self._target + self._pull_target
         error = self._position + self._pull - target
-        rate = _SPRING_RATE
+        rate = _RECOIL_RATE if self._pull and not self._pull_target else _SPRING_RATE
         slope = self._velocity + rate * error
         decay = exp(-rate * dt)
         remaining = (error + slope * dt) * decay
@@ -854,14 +775,9 @@ class _RailViewport(QObject):
     def _motion_changed(self, enabled):
         if not enabled:
             self._jump(self._target)
-            self._stop_inlet()
             if self._handle is not None and self._handle._fade.state() == QVariantAnimation.State.Running:
                 self._handle._fade.stop()
                 self._handle._ink(0.0)
-        spaces = getattr(self.bar, '_zen_spaces', None)
-        self._sync_header(spaces)
-        if spaces is not None and spaces.names:
-            self.bar.update(0, self._cabinet, self.bar.width(), self.bar.height() - self._cabinet)
 
     def _glide_to(self, value):
         self._cancel_coast()
@@ -980,14 +896,12 @@ class _RailViewport(QObject):
                 self._layout.start(0)
             elif kind == QEvent.Type.Hide:
                 self._jump(self._target)
-                self._stop_inlet()
         return False
 
     def dispose(self):
         self._layout.stop()
         self._motion.stop()
         self._release.stop()
-        self._stop_inlet()
         if self.stations is not None:
             self.stations.dispose()
         self.bar.removeEventFilter(self)

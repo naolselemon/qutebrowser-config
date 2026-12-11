@@ -214,7 +214,7 @@ def exercise():
             until(lambda: bar.isVisible() and not bar.geometry().isEmpty(), 'Rail not laid out')
             point = next((pt for label, pt in rail_text(bar, body=True) if label == name), None)
             assert point is not None, ('Missing painted folder', name)
-            pos = bar.mapTo(w, point + QPoint(4, 0))
+            pos = bar.mapTo(w, point)
             QTest.mouseClick(w.windowHandle(), button, pos=pos)
             QTest.qWait(35)
 
@@ -316,15 +316,22 @@ def exercise():
         def click(point, button=Qt.MouseButton.LeftButton):
             QTest.mouseClick(w.windowHandle(), button, pos=bar.mapTo(w, point))
 
-        def check_four(group):
-            a, b_, c, d = map(tile, group)
-            assert not any(rect.isEmpty() for rect in (a, b_, c, d))
-            assert a.top() == b_.top() == c.top() and a.right() < b_.left() and b_.right() < c.left()
-            assert d.left() == a.left() and d.top() > a.bottom()
+        def check_four(group, *, loose):
+            cells = [tile(tab) for tab in group]
+            a, b_, c, d = cells
+            assert not any(rect.isEmpty() for rect in cells)
+            if loose:
+                assert a.top() == b_.top() == c.top() and a.right() < b_.left() and b_.right() < c.left()
+                assert d.left() == a.left() and d.right() == c.right() and d.top() > a.bottom()
+                assert bar._zen_rail_index(QPoint(c.center().x(), d.center().y())) == tabs.indexOf(group[3])
+                hole = QPoint((a.right() + b_.left()) // 2, a.center().y())
+            else:
+                assert all(prev.bottom() < row.top() and row.left() == a.left() and row.width() == a.width()
+                           for prev, row in zip(cells, cells[1:]))
+                hole = QPoint(a.left() // 2, b_.center().y())
             for tab in group[1:3]:
                 click(tile(tab).center())
                 assert tabs.currentWidget() is tab, 'Click selected the wrong native page'
-            hole = QPoint(c.center().x(), d.center().y())
             assert bar._zen_rail_index(hole) == -1
             count = tabs.count()
             click(hole); click(hole, Qt.MouseButton.MiddleButton)
@@ -349,9 +356,12 @@ def exercise():
         ledger = extras[-1][0]
         until(lambda: ledger._widget.page().title() == 'Ledger', 'Iconless document not loaded')
         assert ledger._widget.page().icon().isNull()
+        # The fourth loose pin wraps to a full row. Filed pins stay in a list.
+        run('set tabs.width 218')
+        until(lambda: bar.width() == 218 and w._zen_spaces.columns == 3, 'Compact shelf did not reflow')
         for group in (loose_group, filed_group):
             group.sort(key=tabs.indexOf)
-            check_four(group)
+            check_four(group, loose=group is loose_group)
         assert tile(ledger).left() == tile(filed_group[0]).left()
         assert tile(ledger).top() > tile(filed_group[-1]).bottom() > tile(loose_group[-1]).bottom()
 
@@ -366,19 +376,23 @@ def exercise():
         QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=dst)
         assert sorted(loose_group, key=tabs.indexOf) == [first, third, second, fourth]
         assert tabs.currentWidget() is selected
+        run('set tabs.width 280')
+        until(lambda: bar.width() == 280 and tile(fourth).width() > 2 * tile(first).width(),
+              'Fourth pin did not keep its own row on a wide rail')
         tabs.setCurrentWidget(left)
         QTest.mouseMove(handle, left.mapTo(w, QPoint(30, 40)))
         until(lambda: s.is_visible(left) and s.is_visible(right), 'Split not visible for capture')
         for tab, stem in [(loose, 'map'), *extras[:-1]]:
             until(lambda: paints_mark(bar, tabs.indexOf(tab), stem), 'Wrong painted page icon: ' + stem)
-        # The iconless page must still show a mark, not just a shortcut.
+        # Probe only the favicon well, not the newly visible Ledger title.
         image = bar.grab(tile(ledger)).toImage()
         mid = image.rect().center()
+        mid.setX(round(16 * image.devicePixelRatio()))
         radius = round(6 * image.devicePixelRatio())
         tones = [image.pixelColor(x, y).lightness() for x in range(mid.x() - radius, mid.x() + radius + 1)
                  for y in range(mid.y() - radius, mid.y() + radius + 1)]
         assert max(tones) - min(tones) > 24, 'Iconless tile has no visible fallback'
-        passed('Loose and folder pins wrap at three; click, blank slots, horizontal reorder, site icons and fallback match the painted grid.')
+        passed('Loose pins wrap at three, filed pins stack; click, gutters, horizontal reorder, site icons and fallback match.')
         text = dict(rail_text(bar))
         assert 'L' not in text, 'The iconless Ledger pin painted its title initial'
         assert 'PINNED' not in text and tile(loose).bottom() < text['Spaces'].y()
@@ -481,7 +495,8 @@ def exercise():
         assert [js(t, '[window.marker,document.querySelector("input").value]') for t in [left, right]] == [['west','west'],['east','east']]
         passed('Native save/restore, duplicate URLs, lazy pair wake-up, hot config reload and separation without page reload.')
 
-        # Grow beyond the ten ordinal shortcuts, now spanning five grid rows.
+        # Leave room for all fifteen filed rows plus both folder headers.
+        w.resize(w.width(), 1120)
         many = []
         for _ in range(15):
             many.append(b.tabopen(background=False)); run('space-add Archive')
@@ -493,7 +508,7 @@ def exercise():
         assert w._zen_spaces.names['Archive'] and all(tile(t).isEmpty() for t in many)
         click_heading('Archive')
         assert not w._zen_spaces.names['Archive'] and all(not tile(t).isEmpty() for t in many)
-        assert len({tile(t).top() for t in many}) == 5
+        assert len({tile(t).top() for t in many}) == len(many)
         tabs.setCurrentWidget(many[-1])
         run('space-remove'); assert many[-1].data.pinned
         run('space-delete Archive'); assert all(t.data.pinned for t in many) and all(t in b.widgets() for t in many)
