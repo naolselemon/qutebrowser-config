@@ -184,7 +184,7 @@ Pair two unpinned tabs, two loose pins, or two pins in the same folder. `:tab-sp
 | :--- | :--- |
 | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
 | <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
-| <kbd>,</kbd> <kbd>s</kbd> · `:zen-toggle-web` | Switch between themed and original website colors. |
+| <kbd>,</kbd> <kbd>s</kbd> · `:site-theme dark` | Darken this site, including menus and dialogs. Toggle again for its original colors. Local display only; private choices aren't saved. |
 | `:config-source` | Reload the config in this profile. |
 
 From a terminal, `qutebrowser` opens the default profile. For a separate `work` profile using the same config:
@@ -208,7 +208,7 @@ Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, n
 | `workspace/` | Pins, Spaces, split panes, batch filing, and the sound finder. |
 | `research/` | Research Trails and Link Glance. |
 | `ui/` | Command deck, status bar, toasts, downloads, and the loading ring. |
-| `theme/` | Browser palette and website styling. |
+| `theme/` | Browser palette and opt-in website appearance. |
 
 Add new features to `core/bootstrap.py` in dependency order. Keep assets beside the feature that reads them.
 
