@@ -220,6 +220,38 @@ def exercise():
         mark(left); mark(regular)
         win._zen_splits.separate(right)
         assert count(1) and batch.is_marked(regular) and not batch.is_marked(left) and not batch.is_marked(right)
+        run('space-clear')
+
+        # The farthest ordinary page and the second source pin have distinct
+        # native slots, including another pin to cross when unfiling.
+        ordinary = order[-1]
+        tabs.setCurrentWidget(right); run(f'tab-split {tabs.indexOf(ordinary) + 1}')
+
+        def undo_mixed():
+            run('space-undo')
+            assert list(browser.widgets()) == order and spaces.snapshot(order) == before
+            assert right.data.pinned and not ordinary.data.pinned and win._zen_splits.partner(right) is ordinary
+
+        mark(ordinary)
+        assert count(1) and batch.is_marked(ordinary) and not batch.is_marked(right)
+        run('space-file ' + source)
+        assert count(0) and spaces.name_of(ordinary) == source and tabs.indexOf(right) == order.index(right)
+        assert win._zen_splits.partner(right) is ordinary
+        mark(right)  # Now both are in the same folder, but they still file independently.
+        assert count(1) and not batch.is_marked(ordinary)
+        run('space-clear')
+        undo_mixed()
+
+        run('space-focus ' + source)
+        mark(right)
+        assert count(1) and batch.is_marked(right) and not batch.is_marked(ordinary)
+        run('space-unfile')
+        assert count(0) and right.data.pinned and spaces.name_of(right) is None
+        assert tabs.indexOf(right) < tabs.indexOf(left) and not ordinary.data.pinned
+        assert win._zen_splits.partner(ordinary) is right
+        undo_mixed()
+        run('space-unfocus'); run('split-separate'); tabs.setCurrentWidget(reading)
+        mark(regular)
         mark(left); browser.close_tab(left)
         until(lambda: count(1), 'Closing an item did not prune its mark')
         tabs.setCurrentWidget(regular); run(f'tab-split {tabs.indexOf(reading) + 1}')

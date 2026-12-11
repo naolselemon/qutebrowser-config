@@ -15,10 +15,11 @@ from qutebrowser.utils import objreg
 
 
 class _Pair:
-    def __init__(self, left, right, active, ratio):
+    def __init__(self, left, right, active, ratio, coupled):
         self.tabs = (left, right)
         self.active = active
         self.ratio = ratio  # Left share in thousandths, independent of window size.
+        self.coupled = coupled  # One movable filing unit, or just two pages sharing the screen.
 
     def other(self, tab):
         return self.tabs[1] if tab is self.tabs[0] else self.tabs[0]
@@ -124,6 +125,10 @@ class _Splits(QObject):
         pair = self.by_tab.get(tab)
         return None if pair is None else pair.other(tab)
 
+    def group_partner(self, tab):
+        pair = self.by_tab.get(tab)
+        return pair.other(tab) if pair is not None and pair.coupled else None
+
     def rail_visible(self, tab):
         pair = self.by_tab.get(tab)
         return pair is None or pair.active is tab
@@ -134,10 +139,13 @@ class _Splits(QObject):
                 and self.tabs.currentWidget() in self.showing.tabs)
 
     def _compatible(self, first, second):
-        if first.data.pinned != second.data.pinned:
-            return False
+        if not (first.data.pinned and second.data.pinned):
+            return True
         spaces = getattr(self.window, '_zen_spaces', None)
-        return not first.data.pinned or spaces is None or spaces.name_of(first) == spaces.name_of(second)
+        return spaces is None or spaces.name_of(first) == spaces.name_of(second)
+
+    def _same_group(self, first, second):
+        return first.data.pinned == second.data.pinned and self._compatible(first, second)
 
     def _refresh_rail(self):
         spaces = getattr(self.window, '_zen_spaces', None)
@@ -156,8 +164,8 @@ class _Splits(QObject):
         if not self.browser.is_shutting_down and sessions.session_manager is not None:
             sessions.session_manager.save_autosave()
 
-    def _remember(self, left, right, active, ratio):
-        pair = _Pair(left, right, active, ratio)
+    def _remember(self, left, right, active, ratio, *, coupled):
+        pair = _Pair(left, right, active, ratio, coupled)
         for tab in pair.tabs:
             self.by_tab[tab] = pair
             tab.shutting_down.connect(self._closing)
@@ -175,11 +183,19 @@ class _Splits(QObject):
             here = tabs.currentIndex()
             after = range(here + 1, tabs.count())
             before = range(here - 1, -1, -1)
-            target = next((tab for i in chain(after, before)
-                           if (tab := tabs.widget(i)) not in self.by_tab
-                           and not tab.pending_removal and self._compatible(source, tab)), None)
+            target = None
+            for i in chain(after, before):
+                tab = tabs.widget(i)
+                if tab.pending_removal or tab in self.by_tab:
+                    continue
+                if tab.data.pinned != source.data.pinned:
+                    if target is None:
+                        target = tab  # Fallback; prefer the source's own group as before.
+                elif self._compatible(source, tab):
+                    target = tab
+                    break
             if target is None:
-                raise cmdutils.CommandError('No eligible tab: open another tab in the same pin group or space.')
+                raise cmdutils.CommandError('No eligible split partner. Open another tab first.')
         else:
             if not 1 <= number <= tabs.count():
                 raise cmdutils.CommandError(f'No tab #{number} in this window.')
@@ -187,7 +203,7 @@ class _Splits(QObject):
             if target is source or target.pending_removal or target in self.by_tab:
                 raise cmdutils.CommandError('Choose another tab that is not already split.')
             if not self._compatible(source, target):
-                raise cmdutils.CommandError('Split tabs must have the same pinned state and space.')
+                raise cmdutils.CommandError('Two pinned tabs must share a folder or both be loose pins.')
         _pair_at_source(self, source, target)
         self.save()
 
@@ -204,6 +220,8 @@ class _Splits(QObject):
             self._activating = False
 
     def _align(self, pair):
+        if not pair.coupled:
+            return  # Independent native positions are already the correct separation positions.
         left, right = (self.tabs.indexOf(tab) for tab in pair.tabs)
         if left < 0 or right < 0 or right == left + 1:
             return
@@ -253,7 +271,8 @@ class _Splits(QObject):
         tab = self.sender()
         pair = self.by_tab.get(tab)
         spaces = getattr(self.window, '_zen_spaces', None)
-        if pair is not None and not getattr(spaces, 'changing', False) and not self._compatible(*pair.tabs):
+        if (pair is not None and pair.coupled and not getattr(spaces, 'changing', False)
+                and not self._same_group(*pair.tabs)):
             self.separate(tab)
 
     def separate(self, tab, *, persist=True):
@@ -375,26 +394,39 @@ class _Splits(QObject):
         if not self.by_tab:
             return []
         positions = {tab: i for i, tab in enumerate(tabs)}
-        return [[positions[left], positions[pair.tabs[1]], int(pair.active is not left), pair.ratio]
-                for left, pair in self.by_tab.items() if left is pair.tabs[0]
-                and left in positions and pair.tabs[1] in positions]
+        result = []
+        for left, pair in self.by_tab.items():
+            right = pair.tabs[1]
+            if left is pair.tabs[0] and left in positions and right in positions:
+                record = [positions[left], positions[right], int(pair.active is right), pair.ratio]
+                if not pair.coupled:
+                    record.append('independent')
+                result.append(record)
+        return result
 
     def restore(self, data, tabs):
         if not isinstance(data, list):
             return
         current = self.tabs.currentWidget()
         for entry in data:
-            if not isinstance(entry, list) or len(entry) != 4 or any(type(v) is not int for v in entry):
+            if not isinstance(entry, list) or len(entry) not in (4, 5):
                 continue
-            a, b, side, ratio = entry
+            coupled = len(entry) == 4  # Existing sessions store adjacent, same-group pairs.
+            if not coupled and entry[4] != 'independent':
+                continue
+            a, b, side, ratio = entry[:4]
+            if any(type(v) is not int for v in (a, b, side, ratio)):
+                continue
             if not (0 <= a < len(tabs) and 0 <= b < len(tabs) and a != b
                     and side in (0, 1) and 100 <= ratio <= 900):
                 continue
             left, right = tabs[a], tabs[b]
-            if left in self.by_tab or right in self.by_tab or not self._compatible(left, right):
+            if left in self.by_tab or right in self.by_tab:
+                continue
+            if coupled and not self._same_group(left, right):
                 continue
             active = current if current in (left, right) else (left, right)[side]
-            pair = self._remember(left, right, active, ratio)
+            pair = self._remember(left, right, active, ratio, coupled=coupled)
             self._rows(pair)
         if self.by_tab:
             self._order()
@@ -403,9 +435,7 @@ class _Splits(QObject):
 
 
 def _pair_at_source(control, source, target):
-    # Always move the right page beside the source, not the source to the
-    # selected page's insertion slot. Then publish the current native selection.
-    pair = control._remember(source, target, source, 500)
+    pair = control._remember(source, target, source, 500, coupled=source.data.pinned == target.data.pinned)
     control._align(pair)
     pair.active = control.tabs.currentWidget()
     control._rows(pair)
@@ -440,11 +470,43 @@ def _navigation(name, direction):
     command.handler = step
 
 
+def _take_over(control, previous):
+    # Rebind Qt's live slots on config-source. Do not separate tabs, move the
+    # divider, change focus, or wake background pages just to upgrade a controller.
+    previous.browser.current_tab_changed.disconnect(previous._selected)
+    previous.browser.new_tab.disconnect(previous._inserted)
+    previous.bar.tabMoved.disconnect(previous._schedule_order)
+    previous.bar.removeEventFilter(previous)
+    for tab, pair in previous.by_tab.items():
+        tab.shutting_down.disconnect(previous._closing)
+        tab.pinned_changed.disconnect(previous._pin_changed)
+        if tab is pair.tabs[0]:
+            adopted = control._remember(*pair.tabs, pair.active, pair.ratio,
+                                        coupled=getattr(pair, 'coupled', True))
+            if pair is previous.showing:
+                control.showing = adopted
+    control.chrome = previous.chrome
+    if control.chrome is not None:
+        control.chrome.control = control
+    if control.showing is not None:
+        app = QApplication.instance()
+        app.removeEventFilter(previous)
+        app.installEventFilter(control)
+    for old, new in ((previous._layout_timer, control._layout_timer),
+                     (previous._order_timer, control._order_timer)):
+        if old.isActive():
+            old.stop()
+            new.start(0)
+    previous.deleteLater()
+
+
 def _install(window):
-    if getattr(window, '_zen_splits', None) is None:
-        window._zen_splits = _Splits(window)
+    previous = getattr(window, '_zen_splits', None)
+    if not isinstance(previous, _Splits):
+        window._zen_splits = control = _Splits(window)
+        if previous is not None:
+            _take_over(control, previous)
     # Bind to the live native command registry once windows can actually exist.
-    # Keeping the controller on re-source preserves the actual pages and divider.
     for name, direction in (('tab-next', 1), ('tab-prev', -1)):
         if not hasattr(objects.commands[name].handler, '_zen_split_original'):
             _navigation(name, direction)
@@ -463,17 +525,16 @@ def _split_model(window, *, render):
     tabs = control.tabs
     source = tabs.currentWidget()
     rows, results = [], {}
-    empty = 'No other tab in this pin group or Space'
+    empty = 'No eligible split partners in this window'
     if source is not None and source in control.by_tab:
         empty = 'Already split · use :split-separate first'
     elif source is not None and not source.pending_removal:
-        folder = window._zen_spaces.name_of(source) if source.data.pinned else None
-        group = folder or ('Loose pins' if source.data.pinned else 'Unpinned tabs')
         for index in range(tabs.count()):
             tab = tabs.widget(index)
             if (tab is source or tab.pending_removal or tab in control.by_tab
                     or not control._compatible(source, tab)):
                 continue
+            group = (window._zen_spaces.name_of(tab) or 'Loose pins') if tab.data.pinned else 'Unpinned tabs'
             # Read saved metadata without waking lazy tabs or querying WebEngine for an icon.
             url = window._zen_tab_restore_url(tab)
             if url is None:
@@ -569,8 +630,7 @@ def split_separate(win_id):
 
 
 MainWindow._zen_splits_install = staticmethod(_install)
-# Existing controllers retain their pairs and signals on :config-source.
-# Install the adoption entry point on the window class, not a new controller.
+# Glance creates a new tab; retain its existing same-group adoption policy.
 MainWindow._zen_split_glance = _split_glance
 MainWindow._zen_splits_retheme = staticmethod(_retheme)
 for _window in tuple(objreg.window_registry.values()):

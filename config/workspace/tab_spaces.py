@@ -33,7 +33,7 @@ class _BatchRun:
 @dataclass
 class _Batch:
     destination: object  # Folder path, None (loose pins), or _ORDINARY.
-    pages: dict  # Moved tab -> its split partner or None, in native order.
+    pages: dict  # Moved tab -> its coupled filing partner or None, in native order.
     runs: list   # Only the inverse slots; never retain an old tab list or folder tree.
 
 
@@ -74,7 +74,7 @@ class _Spaces(QObject):
         self.names = {}  # Canonical path -> own collapsed flag, in shelf preorder.
         self.focus_root = None
         self._focus_folds = {}  # Temporary overrides; names always carries the durable flags.
-        self._scope_indices = None  # Native membership, including both halves of a scoped split.
+        self._scope_indices = None  # Native membership, including hidden tabs in this folder.
         self._projected_root = None
         self.previewed = ()  # Spring-open headings, outermost first; never serialized.
         self._folded = set()  # Effective fold flags, indexed with visible_owner.
@@ -574,7 +574,7 @@ class _Spaces(QObject):
         requested = {}
         for tab in tabs:
             if tab not in requested:
-                mate = splits.partner(tab) if splits is not None else None
+                mate = splits.group_partner(tab) if splits is not None else None
                 requested[tab] = mate
                 if mate is not None:
                     requested[mate] = tab
@@ -671,7 +671,7 @@ class _Spaces(QObject):
 
     def _pages(self, tab):
         splits = getattr(self.window, '_zen_splits', None)
-        other = splits.partner(tab) if splits is not None else None
+        other = splits.group_partner(tab) if splits is not None else None
         return (tab,) if other is None else tuple(sorted((tab, other), key=self.tabs.indexOf))
 
     def _insertion(self, pages, path, neighbor=None, after=False):
@@ -729,7 +729,7 @@ class _Spaces(QObject):
             return ((filing.destination in (None, _ORDINARY) or filing.destination in self.names)
                     and all(run.origin in (None, _ORDINARY) or run.origin in self.names for run in filing.runs)
                     and all(not sip.isdeleted(t) and not t.pending_removal and self._group(t) == filing.destination
-                            and (splits.partner(t) if splits is not None else None) is mate
+                            and (splits.group_partner(t) if splits is not None else None) is mate
                             for t, mate in filing.pages.items()))
         return ((filing.origin is None or filing.origin in self.names)
                 and (filing.destination is None or filing.destination in self.names)
@@ -826,7 +826,7 @@ class _Spaces(QObject):
                         after = bool(offset)
                         break
                 if (0 < gap < len(siblings) and splits is not None
-                        and splits.partner(siblings[gap - 1]) is siblings[gap]):
+                        and splits.group_partner(siblings[gap - 1]) is siblings[gap]):
                     gap += 1 if after else -1
                 # Conflicting anchors after manual reorders: keep restored runs
                 # in their original relative order without moving any survivor.
@@ -1094,7 +1094,7 @@ def space_create(win_id, name: str):
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 @cmdutils.argument('name', completion=_space_names)
 def space_add(win_id, name: str):
-    """Pin the current tab (or split pair) and file it in a named space."""
+    """Pin and file the current tab; split panes created in the same group move together."""
     _at(win_id).file_current(name)
 
 
@@ -1127,7 +1127,7 @@ def space_unfocus(win_id):
 @cmdutils.register()
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 def space_remove(win_id):
-    """Take the current tab or split out of its folder, keeping it pinned."""
+    """Remove the current tab from its folder, keeping it pinned. Coupled split panes move together."""
     _at(win_id).file_current(None)
 
 

@@ -160,7 +160,7 @@ class _Batch(QObject):
         if not self._eligible(tab):
             raise cmdutils.CommandError('Choose a live tab in this window’s current folder view.')
         splits = getattr(self.parent().window, '_zen_splits', None)
-        other = splits.partner(tab) if splits is not None else None
+        other = splits.group_partner(tab) if splits is not None else None
         if other is not None and not self._eligible(other):
             raise cmdutils.CommandError('This split is not available in the current folder view.')
         return other
@@ -217,10 +217,10 @@ class _Batch(QObject):
         if self._anchor is not None and not self._eligible(self._anchor):
             self._anchor = None
         splits = getattr(self.parent().window, '_zen_splits', None)
-        # A changed split is no longer the item that was marked. Drop that
-        # whole mark rather than implicitly selecting a new partner at filing.
+        # If a tab now moves with a different partner, its mark no longer
+        # represents the user's selection. Visual-only splits don't change it.
         stale = [tab for tab, other in self._marks.items() if not self._eligible(tab)
-                 or (splits.partner(tab) if splits is not None else None) is not other]
+                 or (splits.group_partner(tab) if splits is not None else None) is not other]
         if stale:
             for tab in stale:
                 if tab in self._marks:

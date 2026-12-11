@@ -1904,7 +1904,7 @@ class _RailDropGuide(QWidget):
     def _insertion_target(self, source, index, after):
         bar = self._bar
         splits = getattr(bar.window(), '_zen_splits', None)
-        partner = splits.partner(self._tabs.widget(index)) if splits is not None else None
+        partner = splits.group_partner(self._tabs.widget(index)) if splits is not None else None
         other = self._tabs.indexOf(partner) if partner is not None else index
         slot = max(index, other) + 1 if after else min(index, other)
         return source if index == source else slot - (slot > source)
