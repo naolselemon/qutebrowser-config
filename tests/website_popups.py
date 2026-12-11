@@ -68,6 +68,202 @@ SHELL = '''<!doctype html><meta charset=utf-8><title>Library</title><link rel=ic
 <details id="disclosure"><summary>More options</summary>Details</details><span id="open-reference">Open ink</span>'''
 
 
+KEY_MENU = '''<!doctype html><meta charset=utf-8><title>Keyboard menu</title>
+<style>
+ body {background:white;color:#202124}
+ #choices {background:#fcfcfc;padding:8px;margin:0;list-style:none}
+ #choices:has(#more:focus) {background:#cce5fa}
+ #choices::before {content:"";display:block;background:#ddd;height:4px}
+ #choices:has(#more:focus)::before {background:#347aa0}
+ li {padding:3px} li:focus-within {background:#d0dfea}
+ button {color:inherit;background:white}
+ button:focus-visible {outline:3px solid #325980}
+ [role=menuitem][tabindex="0"] span {color:#115588}
+</style>
+<button id="trigger" popovertarget="menu">Actions</button>
+<div id="menu" popover><ul id="choices" role="menu">
+<li><button role="menuitem" tabindex="0" autofocus><span>Copy</span></button></li>
+<li><button role="menuitem" tabindex="-1"><span>Save</span></button></li>
+<li><button role="menuitem" id="more" tabindex="-1"><span>More</span></button></li>
+</ul></div><aside id="help"></aside><output id="result"></output>
+<script>
+help.attachShadow({mode:"open"}).textContent="Help";
+const items=[...choices.querySelectorAll("button")];
+choices.onkeydown=e=>{
+  if(e.key!=="ArrowDown" && e.key!=="ArrowUp") return;
+  e.preventDefault();
+  const i=items.indexOf(document.activeElement), j=(i+(e.key==="ArrowDown"?1:-1)+items.length)%items.length;
+  items[i].tabIndex=-1; items[j].tabIndex=0; items[j].focus();
+};
+choices.onclick=e=>{result.textContent=e.target.textContent; menu.hidePopover(); trigger.focus()};
+</script>'''
+
+
+ACTIVE_MENU = '''<!doctype html><meta charset=utf-8><title>Results</title>
+<style>
+ body {background:white;color:#202124;min-height:300vh}
+ #results {height:180px;overflow:auto}
+ [role=option] {background:#fff;padding:3px}
+ [role=option].selected {background:#c8e4fe;color:#14368a}
+ [role=option][aria-selected=true] span {color:#164989}
+ [role=option]::after {content:"";display:inline-block;background:#eee;width:8px;height:8px}
+</style>
+<div id="results" role="listbox" tabindex="0" aria-activedescendant="opt0"></div>
+<script>
+ for(let i=0;i<24;i++) {
+   const row=document.createElement('div'), label=document.createElement('span');
+   row.id='opt'+i; row.setAttribute('role','option'); row.setAttribute('aria-selected',i===0);
+   if(!i) row.className='selected'; label.textContent='Result '+i; row.append(label); results.append(row);
+ }
+ const dynamic=new CSSStyleSheet(); dynamic.replaceSync('.unused {color:red}');
+ document.adoptedStyleSheets.push(dynamic);
+ results.onkeydown=e=>{
+   if(!['ArrowDown','ArrowUp'].includes(e.key)) return;
+   e.preventDefault();
+   const old=document.getElementById(results.getAttribute('aria-activedescendant'));
+   const next=e.key==='ArrowDown'?old.nextElementSibling:old.previousElementSibling;
+   if (!next) return;
+   old.classList.remove('selected'); old.setAttribute('aria-selected',false);
+   results.setAttribute('aria-activedescendant',next.id);
+   next.setAttribute('aria-selected',true); next.classList.add('selected');
+   next.scrollIntoView({block:'nearest'});
+ };
+</script>'''
+
+
+def after_paint(tab):
+    js(tab, '''window.menuSettled=false; requestAnimationFrame(() =>
+        requestAnimationFrame(() => { window.menuSettled=true }))''')
+    until(lambda: js(tab, 'window.menuSettled'), 'Menu did not paint')
+
+
+def in_theme(tab, code):
+    result = []
+    tab._widget.page().runJavaScript(code, 149, result.append)
+    until(lambda: bool(result), 'No theme-world measurement')
+    return result[0]
+
+
+def count_full_reads(tab):
+    assert in_theme(tab, '''(() => {
+        const sheet=document.adoptedStyleSheets[0];
+        const native=Object.getOwnPropertyDescriptor(StyleSheet.prototype,"disabled");
+        window.fullReads=0;
+        Object.defineProperty(sheet,"disabled",{configurable:true,get:native.get,
+            set(value){if(value) ++window.fullReads; native.set.call(this,value)}});
+        return true;
+    })()''')
+
+
+def keyboard_checks(tab, run, url):
+    from qutebrowser.qt.core import Qt, QRect
+    from PyQt6.QtTest import QTest
+
+    run('open ' + url)
+    until(lambda: js(tab, 'typeof items !== "undefined" && location.href') == url, 'Keyboard menu did not load')
+    run('theme dark')
+    until(lambda: in_theme(tab, '!!document.adoptedStyleSheets.length'), 'Menu did not get a dark palette')
+    run('mode-enter passthrough')
+    def key(value):
+        QTest.keyClick(tab._widget.focusProxy(), value)
+        after_paint(tab)
+
+    def focus(index):
+        assert js(tab, f'items[{index}].matches(":focus-visible")'), f'Focus did not reach menu item {index}'
+        assert js(tab, 'items.filter(b => b.tabIndex===0).length') == 1
+
+    def state():
+        return js(tab, '''[getComputedStyle(choices).backgroundColor,
+            getComputedStyle(choices,"::before").backgroundColor,
+            ...items.map(b=>[getComputedStyle(b.parentElement).backgroundColor,
+                getComputedStyle(b.firstChild).color,getComputedStyle(b).outlineColor,
+                getComputedStyle(b).outlineStyle])]''')
+
+    def pixels():
+        rect = js(tab, '''(() => {const r=menu.getBoundingClientRect();
+            return [Math.ceil(r.x),Math.ceil(r.y),Math.floor(r.width),Math.floor(r.height)]})()''')
+        return tab._widget.grab(QRect(*rect)).toImage()
+
+    key(Qt.Key.Key_Tab)
+    assert js(tab, 'trigger.matches(":focus-visible")')
+    count_full_reads(tab)
+    key(Qt.Key.Key_Return)
+    focus(0)
+    open_reads = in_theme(tab, 'window.fullReads')
+    ordinary = state()
+    for direction, index in [(Qt.Key.Key_Down, 1), (Qt.Key.Key_Up, 0)] * 2:
+        key(direction)
+        focus(index)
+        colors = state()
+        assert colors[index + 2][-1] == 'solid' and colors[(1-index) + 2][-1] == 'none'
+        assert colors[2][0] != colors[3][0], 'Focused row lost its highlight'
+    arrow_reads = in_theme(tab, 'window.fullReads') - open_reads
+    assert arrow_reads == 0, f'Keyboard menu: {open_reads} full reads to open; {arrow_reads} in four ordinary arrow moves'
+
+    key(Qt.Key.Key_Up)  # Wrap to More; :has() changes the menu itself, not just two rows.
+    focus(2)
+    special, image = state(), pixels()
+    assert all(a != b for a, b in zip(ordinary[:2], special[:2])), 'Menu surface or pseudo-icon stayed stale'
+    assert in_theme(tab, 'window.fullReads') > open_reads, 'A changed menu boundary was reused'
+    run('theme dark')
+    until(lambda: state()[0] == 'rgb(204, 229, 250)', 'Native keyboard menu did not restore')
+    run('theme dark')
+    until(lambda: state() == special and pixels() == image, 'Keyboard focus paint differs from fresh dark theme')
+    key(Qt.Key.Key_Escape)
+    assert js(tab, '!menu.matches(":popover-open") && trigger.matches(":focus-visible")')
+    key(Qt.Key.Key_Return)
+    key(Qt.Key.Key_Return)
+    assert js(tab, '!!result.textContent && !menu.matches(":popover-open")'), 'Site did not receive Enter'
+
+    run('open ' + url.rsplit('/', 1)[0] + '/active.html')
+    until(lambda: js(tab, 'document.title==="Results" && document.querySelector("#opt23")!==null'),
+          'Active-descendant menu did not load')
+    js(tab, 'results.focus()')
+    def result_paint():
+        return js(tab, '''[results.matches(':focus'),results.getAttribute('aria-activedescendant'),
+            ...Array.from(results.children, row=>[getComputedStyle(row).backgroundColor,
+                getComputedStyle(row.firstChild).color,getComputedStyle(row,'::after').backgroundColor])]''')
+
+    until(lambda: result_paint()[2][0] != 'rgb(200, 228, 254)', 'Results did not receive the dark theme')
+    first = result_paint()
+    key(Qt.Key.Key_Down)
+    second = result_paint()
+    assert second[:2] == [True, 'opt1'] and second[2:4] == [first[3], first[2]], 'Active row or old ink stayed stale'
+    key(Qt.Key.Key_Up)
+    assert result_paint() == first
+    # replaceSync changes neither the DOM nor the number of rules. This owner
+    # selector paints an unrelated, offscreen row, not either moving option.
+    js(tab, '''dynamic.replaceSync('#results[aria-activedescendant="opt2"] #opt20::after {background:#017acd}')''')
+    key(Qt.Key.Key_Down)
+    key(Qt.Key.Key_Down)
+    special = result_paint()
+    assert special[:2] == [True, 'opt2'] and special[22][-1] != first[22][-1], 'Owner-dependent sibling paint was missed'
+    run('theme dark')
+    until(lambda: result_paint()[22][-1] == 'rgb(1, 122, 205)', 'Native offscreen pseudo did not restore')
+    run('theme dark')
+    until(lambda: result_paint() == special, 'Active-descendant paint differs from a fresh theme')
+    js(tab, '''const filter=document.createElement('input');
+        filter.setAttribute('role','combobox');filter.setAttribute('aria-controls','results');
+        filter.setAttribute('aria-activedescendant','opt1');results.before(filter);filter.focus();
+        filter.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();filter.setAttribute('aria-activedescendant','opt2')}};
+        dynamic.replaceSync('input[aria-activedescendant="opt2"] ~ #results #opt21 {background:#317e8a}')''')
+    after_paint(tab)
+    before = result_paint()[23][0]
+    key(Qt.Key.Key_Down)
+    external = result_paint()[23][0]
+    assert external not in (before, 'rgb(49, 126, 138)') and js(tab, 'filter.matches(":focus")')
+    run('theme dark')
+    until(lambda: result_paint()[23][0] == 'rgb(49, 126, 138)', 'External popup did not restore')
+    run('theme dark')
+    until(lambda: result_paint()[23][0] == external, 'External popup differs from a fresh theme')
+    js(tab, 'filter.blur(); window.scrollTo(0,0)')
+    key(Qt.Key.Key_Down)
+    until(lambda: js(tab, 'scrollY > 0'), 'An unhandled arrow no longer scrolls the page')
+    run('mode-leave')
+    run('theme dark')
+    return f'Keyboard menu: {open_reads} full reads to open; {arrow_reads} in four ordinary arrow moves.'
+
+
 def shell_checks(tab, run, url):
     from qutebrowser.qt.core import QEvent, QPoint, QPointF, QRect, Qt
     from qutebrowser.qt.gui import QMouseEvent
@@ -134,7 +330,7 @@ def shell_checks(tab, run, url):
     move(216, 146)
     authored = painted(lambda p: p['cover'] == ((229, 132, 56), (53, 120, 172)) and flat(p),
                        'Authored flat controls or cover did not paint')
-    run('site-theme dark')
+    run('theme dark')
 
     def dark(p):
         return (flat(p) and max(luminance(p[k]) for k in ('bar', 'nav')) < .18
@@ -159,9 +355,9 @@ def shell_checks(tab, run, url):
         inks = row_state()
         # Re-enable the theme without moving the pointer: a fresh application
         # sees the identical CSS state but has no previous row paints to reuse.
-        run('site-theme dark')
+        run('theme dark')
         painted(lambda p: p['bar'] == authored['bar'], 'Reference did not opt out')
-        run('site-theme dark')
+        run('theme dark')
         painted(lambda p: p == local, 'Pointer update differs from fresh theme application')
         assert row_state() == inks, 'Inherited text or SVG ink differs after refresh'
 
@@ -209,8 +405,79 @@ def shell_checks(tab, run, url):
     until(lambda: ink('#disclosure summary') == expected, 'Disclosure missed its open-state paints')
     js(tab, 'disclosure.open=false')
     until(lambda: ink('#disclosure summary') != expected, 'Disclosure kept its open-state paints')
-    run('site-theme dark')
+    run('theme dark')
     painted(lambda p: p == authored, 'Opting out did not restore the original library pixels')
+
+    # Keep the same two real hover targets throughout. Remove the :has()
+    # inheritance change tested above so only the shadow boundary can differ.
+    js(tab, '''document.querySelector("nav [aria-current]").removeAttribute("aria-current");
+        const widget = document.createElement("aside"), nav = document.querySelector("nav");
+        widget.style.cssText = "position:absolute;right:0;top:0;pointer-events:none";
+        function attachBadge() {
+            widget.attachShadow({mode:"open"}).innerHTML = `<style>
+                span {background:white;color:#152e41}
+                :host-context(a:hover) span {background:#d1e8fa;color:#194569}
+            </style><slot></slot><span>Help</span>`;
+        }''')
+    run('theme dark')
+    painted(lambda p: luminance(p['bar']) < .18, 'Library theme did not return')
+
+    def hover(second):
+        move(148, 102 if second else 70)
+        until(lambda: row_state()[int(second)][0], 'Pointer missed menu row')
+        after_paint(tab)
+
+    def badge_ink():
+        return js(tab, '''(() => {const badge=widget.shadowRoot?.querySelector("span");
+            if (!badge || !widget.isConnected) return null;
+            const s=getComputedStyle(badge); return [s.backgroundColor,s.color]})()''')
+
+    reference = None
+    for where, setup in (
+        ('none', ''),
+        ('outside', 'attachBadge(); document.body.append(widget)'),
+        ('inside', 'nav.lastElementChild.append(widget)'),
+        ('moved out', 'document.body.append(widget)'),
+        ('slotted', 'nav.before(widget); widget.append(nav); widget.style.cssText="display:contents"'),
+    ):
+        if setup:
+            js(tab, setup)
+        hover(False)
+        hover(True)  # Prime the menu boundary before counting steady pointer moves.
+        count_full_reads(tab)
+        for second in (False, True, False, True):
+            hover(second)
+        resets = in_theme(tab, 'window.fullReads')
+        if where in ('inside', 'slotted'):
+            assert resets >= 4, f'{where}: expected full reads when the menu crosses the widget, got {resets}'
+        else:
+            assert resets == 0, f'{where}: {resets} page-wide resets in four row moves'
+        state = row_state()
+        if reference is None:
+            reference = state
+        assert state == reference, f'{where}: menu ink differs from the standalone menu'
+        pixels, badge = sample(), badge_ink()
+        run('theme dark')
+        painted(lambda p: p['bar'] == authored['bar'], 'Reference did not opt out')
+        run('theme dark')
+        painted(lambda p: p == pixels, f'{where}: menu pixels differ from fresh theme application')
+        assert (row_state(), badge_ink()) == (state, badge), f'{where}: stale row or shadow ink'
+
+    # attachShadow itself is not a subtree mutation. Add it to a stationary
+    # descendant after priming, then cross rows without ever pointing at the host.
+    js(tab, '''widget.before(nav); widget.remove(); window.late=document.createElement("span");
+        nav.lastElementChild.append(late)''')
+    hover(False)
+    js(tab, '''late.attachShadow({mode:"open"}).innerHTML="<b style='background:white;color:black'>Tag</b>"''')
+    hover(True)
+    ink_expr = 'getComputedStyle(late.shadowRoot.querySelector("b")).backgroundColor'
+    late_ink = js(tab, ink_expr)
+    assert late_ink != 'rgb(255, 255, 255)', 'Late shadow kept its unthemed background'
+    run('theme dark')
+    until(lambda: js(tab, ink_expr) == 'rgb(255, 255, 255)', 'Late shadow did not restore')
+    run('theme dark')
+    until(lambda: js(tab, ink_expr) == late_ink, 'Late shadow ink differs from fresh theme application')
+    run('theme dark')
 
 
 def run_checks(root, window):
@@ -226,6 +493,8 @@ def run_checks(root, window):
     (site / 'panels.css').write_text(CSS)
     (site / 'sheet.html').write_text(EMBED)
     (site / 'library.html').write_text(SHELL)
+    (site / 'keyboard.html').write_text(KEY_MENU)
+    (site / 'active.html').write_text(ACTIVE_MENU)
     tabs = window.tabbed_browser
     tab = tabs.widget.currentWidget()
     run = CommandRunner(window.win_id).run
@@ -276,7 +545,7 @@ def run_checks(root, window):
     with patch.object(shared, 'javascript_log_message', side_effect=observe):
         run('open ' + origin + '/start.html')
         ready(tab, '/start.html')
-        run('site-theme dark')
+        run('theme dark')
         panel(tab)
         until(lambda: readable(tab, True), 'Late dialog, title or button was not readable on its own dark surface')
         until(lambda: backdrop(tab, True), 'Native modal lost the page or washed it out in dark mode')
@@ -284,10 +553,10 @@ def run_checks(root, window):
         js(tab, "document.body.append(document.querySelector('#frame-overlay').content.cloneNode(true))")
         until(lambda: backdrop(tab, True, embedded=True),
               'Cross-origin dialog frame lost transparency or failed to paint its opaque card')
-        run('site-theme dark')
+        run('theme dark')
         until(lambda: backdrop(tab, False, embedded=True), 'Embedded overlay did not restore in place')
         js(tab, "document.querySelectorAll('.sheet-host,.veil').forEach(n=>n.remove())")
-        run('site-theme dark')
+        run('theme dark')
         # A real target=_blank link, not a direct call to qutebrowser.tabopen().
         run('set -t content.javascript.can_open_tabs_automatically true')
         js(tab, "document.querySelector('a').click()")
@@ -297,12 +566,14 @@ def run_checks(root, window):
         ready(other, '/next.html')
         panel(other)
         until(lambda: readable(other, True), 'New same-site page did not inherit the opt-in')
-        run('site-theme dark')
+        run('theme dark')
         until(lambda: readable(other, False), 'Turning off changed the site popup colors')
         until(lambda: backdrop(other, False), 'Native backdrop opacity or original tint did not return')
         assert js(tab, 'violations') == js(other, 'violations') == [], 'Theme violated page CSP'
         shell_checks(other, run, external + '/library.html')
+        keyboard = keyboard_checks(other, run, external + '/keyboard.html')
         assert not errors, f'Browser reported theme errors: {errors!r}'
+    return keyboard
 
 
 def exercise():
@@ -311,8 +582,8 @@ def exercise():
     from qutebrowser.utils import objreg
     root = Path(os.environ['QUTE_WORKSPACE_TEST'])
     try:
-        run_checks(root, next(iter(objreg.window_registry.values())))
-        (root / 'report').write_text('Dialogs, navigation states, toolbar glyphs, artwork, CSP and restore passed.\nPASS\n')
+        keyboard = run_checks(root, next(iter(objreg.window_registry.values())))
+        (root / 'report').write_text(f'{keyboard}\nDialogs, navigation states, toolbar glyphs, artwork, CSP and restore passed.\nPASS\n')
     except BaseException:
         (root / 'report').write_text(traceback.format_exc())
     finally:

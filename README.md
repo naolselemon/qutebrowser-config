@@ -184,7 +184,9 @@ Pair two unpinned tabs, two loose pins, or two pins in the same folder. `:tab-sp
 | :--- | :--- |
 | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
 | <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
-| <kbd>,</kbd> <kbd>s</kbd> · `:site-theme dark` | Darken this site, including menus and dialogs. Toggle again for its original colors. Local display only; private choices aren't saved. |
+| <kbd>,</kbd> <kbd>s</kbd> · `:theme dark` | Toggle dark mode for this site. Toggle again for its own colors. Private choices aren’t saved. |
+| `:theme list` | Find a dark-mode site in this profile. Select it with <kbd>Tab</kbd>, then press <kbd>Enter</kbd> to restore its colors without visiting it. <kbd>Esc</kbd> cancels. |
+| `:theme restore HOST` | Restore the original colors for an exact hostname. |
 | `:config-source` | Reload the config in this profile. |
 
 From a terminal, `qutebrowser` opens the default profile. For a separate `work` profile using the same config:

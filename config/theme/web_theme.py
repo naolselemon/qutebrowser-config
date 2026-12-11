@@ -6,6 +6,7 @@ from pathlib import Path
 from weakref import proxy
 
 from qutebrowser.api import cmdutils
+from qutebrowser.completion.models import completionmodel, listcategory
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
 from qutebrowser.qt.core import QObject, QSettings, QUrl
@@ -184,24 +185,47 @@ if hasattr(MainWindow, '_zen_web_state'):
     del MainWindow._zen_web_state
 objects.commands.pop('zen-toggle-web', None)
 objects.commands.pop('site-theme', None)
+objects.commands.pop('theme', None)
 
 
-@cmdutils.register(name='site-theme')
+def _restore_hosts(mode, *, info):
+    if mode != 'restore':
+        return None
+    hosts = _hosts(info.cur_tab._widget.page().profile())
+    title = 'Restore website appearance'
+    model = completionmodel.CompletionModel(column_widths=(100,))
+    model.add_category(listcategory.ListCategory(title, [(h,) for h in sorted(hosts)], sort=False))
+    empty = 'No dark website overrides in this profile'
+    model._zen_picker_labels = (title, empty, 'No matching hosts' if hosts else empty)
+    return model
+
+
+@cmdutils.register(name='theme', no_cmd_split=True, no_replace_variables=True)
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
-@cmdutils.argument('mode', choices=['dark'])
-def site_theme(win_id, mode: str):
-    """Toggle dark appearance for the current website without reloading it.
+@cmdutils.argument('mode', choices=['dark', 'list', 'restore'])
+@cmdutils.argument('host', completion=_restore_hosts)
+def _theme(win_id, mode: str, host: str = ''):
+    """Toggle dark appearance, list enabled hosts, or restore a host's own appearance.
 
     Args:
-        mode: Use dark to toggle between dark mode and the website's own preference.
+        mode: Use dark to toggle this site, list to choose a host, or restore to remove an override.
+        host: Exact opted-in hostname to restore.
     """
     window = objreg.window_registry[win_id]
     page = window.tabbed_browser.widget.currentWidget()._widget.page()
-    host = _host(page.url())
-    if not host:
-        raise cmdutils.CommandError('Site themes apply only to HTTP and HTTPS websites.')
+    if mode != 'restore' and host:
+        raise cmdutils.CommandError(f':theme {mode} does not take a hostname.')
+    if mode == 'list' or (mode == 'restore' and not host):
+        window.status.cmd.cmd_set_text(':theme restore ')
+        return
     profile = page.profile()
     hosts = _hosts(profile)
+    if mode == 'dark':
+        host = _host(page.url())
+        if not host:
+            raise cmdutils.CommandError('Site themes apply only to HTTP and HTTPS websites.')
+    elif host not in hosts:
+        raise cmdutils.CommandError('No dark override for that hostname in this profile.')
     enable = host not in hosts
     if not profile.isOffTheRecord():
         store = _store()
