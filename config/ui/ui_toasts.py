@@ -22,6 +22,7 @@ _TONES = {
     _Level.warning: ('WARNING', 'yellow'),
     _Level.error: ('ERROR', 'red'),
 }
+_VETO_KEYS = frozenset(('veto-command', 'veto-operation', 'veto-navigation'))
 _MARGIN = 14
 _GAP = 7
 _WIDTH = 348
@@ -119,6 +120,64 @@ class _ToastCard(QWidget):
         painter.setBrush(tone)
         painter.drawRoundedRect(QRectF(12, 13, 2, 17), 1, 1)
         painter.end()
+
+
+class _VetoCard(_ToastCard):
+    resized = pyqtSignal()
+
+    def __init__(self, font, parent):
+        super().__init__(font, parent)
+        self.kicker.setText('VETO')
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        self.details_button = None
+
+    def _add_disclosure(self):
+        self.details_button = QToolButton(self)
+        self.details_button.setFont(self.body.font())
+        self.details_button.setAccessibleName('Veto details')
+        self.details_button.setCheckable(True)
+        self.details_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.details_button.clicked.connect(self._toggle_details)
+        self.header.insertWidget(1, self.details_button)
+        self.detail = QLabel(self)
+        self.detail.setFont(self.body.font())
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setWordWrap(True)
+        self.layout().addWidget(self.detail)
+
+    def set_info(self, info):
+        self.info = info
+        self._tone = _TONES[info.level][1]
+        summary, _, detail = info.text.partition('\n')
+        self.body.setText(summary)
+        has_detail = bool(detail and not detail.isspace())
+        if has_detail and self.details_button is None:
+            self._add_disclosure()
+        if self.details_button is not None:
+            self.detail.hide()
+            self.detail.setText(detail if has_detail else '')
+            self.details_button.setChecked(False)
+            self.details_button.setText('Details')
+            self.details_button.setVisible(has_detail)
+        self.refresh_theme()
+
+    def _toggle_details(self, expanded):
+        self.detail.setVisible(expanded)
+        self.details_button.setText('Hide details' if expanded else 'Details')
+        self.resized.emit()
+
+    def refresh_theme(self):
+        super().refresh_theme()
+        if self.details_button is not None:
+            palette = MainWindow._zen_theme_palette
+            self.detail.setStyleSheet(self.body.styleSheet())
+            self.details_button.setStyleSheet(f'''
+                QToolButton {{ color: {palette['foreground']}; background: transparent;
+                               border: 1px solid {palette['muted']}; border-radius: 4px;
+                               padding: 1px 5px; }}
+                QToolButton:focus {{ border-color: {palette['accent']}; }}
+                QToolButton:hover {{ background: {palette['selection']}; }}
+            ''')
 
 
 class _FilingCard(_ToastCard):
@@ -239,7 +298,7 @@ class _ToastStack(QScrollArea):
         first_message = int(self._filing is not None)
         for index, card in enumerate(self._cards):
             if card.info == info or (info.replace is not None and card.info.replace == info.replace):
-                if card.info != info:
+                if card.info != info or isinstance(card, _VetoCard):
                     card.set_info(info)
                 if index:
                     self._cards.pop(index)
@@ -248,7 +307,12 @@ class _ToastStack(QScrollArea):
                     self._layout.insertWidget(first_message, card)
                 break
         else:
-            card = _ToastCard(self._window.status.cmd.font(), self._content)
+            font = self._window.status.cmd.font()
+            if info.replace in _VETO_KEYS:
+                card = _VetoCard(font, self._content)
+                card.resized.connect(self.update_geometry)
+            else:
+                card = _ToastCard(font, self._content)
             card.set_info(info)
             card.dismissed.connect(self._dismiss)
             self._cards.insert(0, card)
