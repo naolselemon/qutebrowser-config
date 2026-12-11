@@ -232,14 +232,14 @@ def exercise_ink(window, origin):
     # Attribute violations to the action under test without muting any directive.
     reports = 'JSON.stringify([window, ...Array.from(window.frames)].flatMap(w => w.cspViolations))'
     before = js(tab, reports)
-    run('site-theme dark')
+    run('theme dark')
     until(lambda: painted(True), 'Unreadable tile, hidden overlay, or non-editor canvas recolored')
     until(chrome_painted, 'Idle outline/header controls formed boxes, selected state disappeared, or Share lock lacked contrast')
     js(tab, "document.getElementById('open-controls').click()")
     until(lambda: controls_painted(True), 'Late Docs dialog, menu, tooltip, select, icon or swatch painted incorrectly')
     until(page_shows_through, 'Dark dialog shell hid or failed to dim the editor behind it')
     assert data_intact(), 'Enabling changed a canvas bitmap or the editing session'
-    run('site-theme dark')
+    run('theme dark')
     until(lambda: controls_painted(False), 'Open Docs controls did not recover their authored colors')
     until(page_shows_through, 'Native dimming did not return with the share dialog still open')
     js(tab, "document.querySelectorAll('#share-scrim, #share-shell').forEach(el => el.remove())")

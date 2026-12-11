@@ -72,6 +72,7 @@ def site_modes(root, origin, window, alternate):
     from qutebrowser.api import cmdutils
     from qutebrowser.commands import cmdexc
     from qutebrowser.commands.runners import CommandRunner
+    from qutebrowser.misc import objects
     from qutebrowser.qt.core import QRect, QUrl
     from qutebrowser.qt.webenginecore import QWebEngineSettings
     from qutebrowser.utils import objreg, standarddir
@@ -156,13 +157,30 @@ def site_modes(root, origin, window, alternate):
             return
         raise AssertionError('Expected rejection: ' + command)
 
+    def picker(win, runner, expected):
+        runner('theme list')
+        view = win._completion
+        def matches():
+            if not view.isVisible() or view.model() is None:
+                return False
+            model = view.model()
+            category = model.index(0, 0)
+            rows = [model.index(i, 0, category).data() for i in range(model.rowCount(category))]
+            return (category.data() == ('Restore website appearance' if expected else
+                                        'No dark website overrides in this profile') and rows == expected)
+        until(matches, 'Theme picker did not show ' + repr(expected))
+
     run('open ' + url)
     loaded(tab, url)
     paint(tab, LIGHT)
     authored(tab)
     assert pixels(tab, 8, 160) == (255, 255, 255), 'Theme forced a background on the unpainted canvas'
     assert saved() is None
-    refuses('site-theme light', cmdexc.ArgumentTypeError)
+    refuses('theme light', cmdexc.ArgumentTypeError)
+    refuses('theme dark notes.test', cmdutils.CommandError)
+    refuses('theme restore notes.test', cmdutils.CommandError)
+    picker(window, run, [])
+    run('mode-leave')
     js(tab, '''window.draftDocument = document;
                document.querySelector('input').value = 'unsaved';
                document.querySelector('button').click()''')
@@ -177,16 +195,37 @@ def site_modes(root, origin, window, alternate):
     loaded(sibling, sibling_url)
     independent = tabs.tabopen(QUrl(child), background=True)
     loaded(independent, child)
-    run('site-theme dark')
+    run('theme dark')
     paint(tab, LIGHT, reader=True)
     assert saved() == 'dark'
     tabs.widget.setCurrentWidget(sibling)
     paint(sibling, LIGHT, reader=True)
     tabs.widget.setCurrentWidget(independent)
     paint(independent, LIGHT)
+    run('theme dark')
+    picker(window, run, ['child.notes.test', 'notes.test'])
+    run('completion-item-focus next')
+    run('completion-item-focus next')
+    assert window.status.cmd.text() == ':theme restore notes.test'
+    run('command-accept')
+    until(lambda: saved() is None, 'Accept did not restore the selected host')
+    assert independent.url() == QUrl(child)
+    paint(independent, LIGHT, reader=True)
+    tabs.widget.setCurrentWidget(sibling)
+    paint(sibling, LIGHT)
+    tabs.widget.setCurrentWidget(tab)
+    paint(tab, LIGHT)
+    assert js(tab, 'window.draftDocument === document')
+    run('theme dark')
+    run('theme restore child.notes.test')
+    tabs.widget.setCurrentWidget(independent)
+    paint(independent, LIGHT)
 
     # Reevaluate the saved choice in a different view across real navigations.
+    # Simulate an already-running process with the retired spelling registered.
+    objects.commands['site-theme'] = objects.commands['theme']
     run('config-source')
+    assert 'theme' in objects.commands and 'site-theme' not in objects.commands
     for address, reader in [(url, True), (child, False), (url, True)]:
         independent.load_url(QUrl(address))
         loaded(independent, address)
@@ -219,15 +258,24 @@ def site_modes(root, origin, window, alternate):
     prun = CommandRunner(private.win_id).run
     loaded(ptab, url)
     paint(ptab, LIGHT)
-    prun('site-theme dark')
+    picker(private, prun, [])
+    prun('mode-leave')
+    prun('theme dark')
     paint(ptab, LIGHT, reader=True)
-    run('site-theme dark')
+    picker(private, prun, ['notes.test'])
+    prun('completion-item-focus next')
+    prun('command-accept')
+    paint(ptab, LIGHT)
+    assert saved() == 'dark', 'Private restore changed the normal profile'
+    paint(tab, LIGHT, reader=True)
+    prun('theme dark')
+    run('theme restore notes.test')
     paint(tab, LIGHT)
     paint(ptab, LIGHT, reader=True)
     assert saved() is None, 'Normal reset did not clear the on-disk preference'
-    prun('site-theme dark')
+    prun('theme dark')
     paint(ptab, LIGHT)
-    prun('site-theme dark')
+    prun('theme dark')
     paint(ptab, LIGHT, reader=True)
     paint(tab, LIGHT)
     assert saved() is None, 'Private toggle changed the on-disk preference'
@@ -248,7 +296,7 @@ def site_modes(root, origin, window, alternate):
     light_palette = ('ffffff', '1f2328', '1a7f37', 'd1242f')
     open_swatches(origin.replace('notes.test', 'primer.test') + '/primer.html')
     palette(*light_palette)
-    run('site-theme dark')
+    run('theme dark')
     palette('0d1117', 'f0f6fc', '3fb950', 'f85149')
     js(tab, "document.documentElement.dataset.darkTheme = 'dark_dimmed'")
     palette('22272e', 'adbac7', '57ab5a', 'e5534b')
@@ -257,7 +305,7 @@ def site_modes(root, origin, window, alternate):
     until(lambda: js(tab, "document.documentElement.dataset.colorMode === 'dark'"),
           'Host opt-in did not retain the selected dark variant')
     palette('22272e', 'adbac7', '57ab5a', 'e5534b')
-    run('site-theme dark')  # The private window owns global keyboard focus.
+    run('theme dark')  # The private window owns global keyboard focus.
     palette(*light_palette)
     assert js(tab, """document.documentElement.dataset.colorMode === 'light' &&
                       document.documentElement.dataset.darkTheme === 'dark_dimmed'"""), 'Lost site preference'
@@ -284,7 +332,7 @@ def site_modes(root, origin, window, alternate):
             return canvas == authored_canvas and media == (230, 124, 59)
         until(fixture_painted, 'Authored fixture not painted')
         before, layout = role_pixels(), js(tab, geometry)
-        run('site-theme dark')
+        run('theme dark')
 
         def themed():
             canvas, panel, line, ink, muted, good, bad, link, media = role_pixels()
@@ -299,14 +347,14 @@ def site_modes(root, origin, window, alternate):
 
         until(themed, f'Palette lost surface, border, ink, semantic or media roles on {host}')
         assert js(tab, geometry) == layout, 'Opting in moved or resized page content'
-        run('site-theme dark')
+        run('theme dark')
         until(lambda: role_pixels() == before, 'Opting out did not restore authored colors')
         assert js(tab, geometry) == layout
 
     for address in ('qute://version/', (root / 'site' / 'notes.html').as_uri()):
         run('open ' + address)
         until(lambda: tab.url() == QUrl(address), 'Protected URL did not open: ' + address)
-        refuses('site-theme dark', cmdutils.CommandError)
+        refuses('theme dark', cmdutils.CommandError)
 
 
 def exercise():
