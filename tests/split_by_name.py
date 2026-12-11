@@ -23,6 +23,7 @@ def exercise():
         tabs, cmd, view = browser.widget, win.status.cmd, win._completion
         run = CommandRunner(win.win_id).run
         path = 'Work/API Guides'
+        blank = tabs.currentWidget()
         run('space-create ' + path)
         run('space-create Archive')
 
@@ -39,7 +40,7 @@ def exercise():
         http = page('requests', 'API reference', path)
         sql = page('queries', 'API reference', path)
         page('archive', 'API reference', 'Archive')
-        page('unpinned', 'API reference')
+        regular = page('unpinned', 'API reference')
         tabs.setCurrentWidget(source); source.setFocus()
 
         def key(value, mods=Qt.KeyboardModifier.NoModifier):
@@ -69,9 +70,11 @@ def exercise():
                 raise AssertionError('Unexpectedly split with ' + query)
 
         deck()
-        until(lambda: choices().keys() == {id_of(http), id_of(sql)}, 'Picker offered ineligible tabs')
-        for result in choices().values():
-            assert result.title == 'API reference' and path in result.location
+        eligible = {id_of(tab) for tab in (http, sql, blank, regular)}
+        until(lambda: choices().keys() == eligible, 'Picker did not distinguish mixed splits from cross-folder pins')
+        results = choices()
+        assert all(path in results[id_of(tab)].location for tab in (sql, http))
+        assert 'Unpinned tabs' in results[id_of(regular)].location
         QTest.keyClicks(cmd, 'Guides REFERENCE'); key(Qt.Key.Key_Return)
         until(lambda: cmd.hasFocus() and len(choices()) == 2, 'Ambiguous title did not leave a choice')
         assert splits.partner(source) is None
@@ -93,6 +96,16 @@ def exercise():
         deck(); QTest.keyClicks(cmd, 'missing'); key(Qt.Key.Key_Escape)
         assert splits.partner(source) is None and tabs.currentWidget() is source
         reject('archive', 'No eligible'); reject('not-a-match', 'No eligible')
+        order = list(browser.widgets())
+        run('tab-split Unpinned reference')
+        assert splits.partner(source) is regular
+        run('split-separate')
+        assert list(browser.widgets()) == order
+        tabs.setCurrentWidget(regular)
+        run('tab-split Guides Review')
+        assert splits.partner(regular) is source
+        run('split-separate')
+        assert list(browser.widgets()) == order
 
         key_to_close = id_of(sql)
         browser.close_tab(sql)
