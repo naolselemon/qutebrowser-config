@@ -1,0 +1,27 @@
+Veto DOM scriptlet bundle (ubo-dom.js)
+
+Upstream: uBlock Origin 1.62.0, Raymond Hill and contributors
+Tag: https://github.com/gorhill/uBlock/releases/tag/1.62.0
+Commit: 7f78d1959704cc447d1ae7a1642b6a76f9a05a1e
+License: GPL-3.0-or-later. The full upstream license is in LICENSE.txt.
+
+Sources (full-file SHA-256, followed by exact source URL):
+b9f1df65b0857560bee784358484597be7a45dd95dc25edcc6cd8454bc385c96  https://raw.githubusercontent.com/gorhill/uBlock/7f78d1959704cc447d1ae7a1642b6a76f9a05a1e/src/js/resources/scriptlets.js
+eca12b0afbc61e9e952fb526d4a7149a5bad6a6f672eec5dd4741608d9753446  https://raw.githubusercontent.com/gorhill/uBlock/7f78d1959704cc447d1ae7a1642b6a76f9a05a1e/src/js/resources/attribute.js
+6437331823733579b07c0b5d04c90e69947959feb02f0b12f4962769719e4f52  https://raw.githubusercontent.com/gorhill/uBlock/7f78d1959704cc447d1ae7a1642b6a76f9a05a1e/src/js/resources/run-at.js
+3bb932bff7f8c775702853d5dd853d533bfe5c9d4b83e4a4b9d9529cb12e12b5  https://raw.githubusercontent.com/gorhill/uBlock/7f78d1959704cc447d1ae7a1642b6a76f9a05a1e/src/js/resources/safe-self.js
+e73d33841f942fa73aa5a63d4a6399cc39a29564db1dbca0915485842fcb236d  https://raw.githubusercontent.com/gorhill/uBlock/7f78d1959704cc447d1ae7a1642b6a76f9a05a1e/LICENSE.txt
+
+Modifications for Veto, 2026-12-11:
+- Included only removeClass (scriptlets.js), setAttr and its private setAttrFn
+  (attribute.js), runAt (run-at.js), and the required subset of safeSelf
+  (safe-self.js). The first four function bodies are unchanged. Both entry
+  points are registered as ISOLATED by upstream; neither requires trust.
+- Removed module imports, exports, registration, and unrelated resources.
+  safeSelf retains the original cache, String_split, event listener methods,
+  disabled-by-default logging interface, onIdle and offIdle. It returns the
+  cache directly; neither logger initialization/transport nor the other
+  capabilities (network, pattern helpers, etc.) are bundled.
+- Supplied the private scriptletGlobals object and a fixed two-name dispatcher.
+  No logger is installed. Veto validates the narrower supported argument
+  grammar before bundling calls as data; there is no trusted entry point.

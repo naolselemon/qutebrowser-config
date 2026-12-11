@@ -21,6 +21,7 @@ def _connect_signals(window):
     # Completion, mode manager and overlays now exist. Replace the native
     # status slots before qutebrowser captures them, and attach navigation
     # observers before the caller can open or restore any tabs.
+    MainWindow._zen_veto_install(window)
     MainWindow._zen_chrome_install(window)
     MainWindow._zen_hover_install(window)
     MainWindow._zen_status_install(window, connected=False)

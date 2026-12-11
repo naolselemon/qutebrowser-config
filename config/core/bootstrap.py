@@ -5,6 +5,8 @@
 for feature in (
     # Native window lifecycle and shared desktop preferences.
     'core/lifecycle.py', 'theme/omarchy_theme.py', 'core/ui_motion.py',
+    # Select stock or a validated Veto snapshot before the first window loads a URL.
+    'veto/browser.py',
     # Browser surfaces and document presentation.
     'sidebar/rail_viewport.py', 'sidebar/ui_chrome.py', 'sidebar/hover_sidebar.py', 'ui/ui_status.py',
     'ui/reload_ring.py', 'theme/web_theme.py',

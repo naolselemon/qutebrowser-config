@@ -22,3 +22,8 @@ __pycache__/
 !/config/theme/site_appearance.js
 !/config/theme/site_palette.js
 !/config/theme/editor_fixes.js
+!/config/veto/
+!/config/veto/*.py
+!/config/veto/page_runtime.js
+!/config/veto/vendor/
+!/config/veto/vendor/*
