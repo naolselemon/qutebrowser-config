@@ -30,7 +30,7 @@ def exercise():
         run('set tabs.favicons.show always')
         win.resize(900, 370)
         win.show()
-        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(51)]
+        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(79)]
         pin, tile, first, last = pages[0], pages[1], pages[2], pages[-1]
         for tab in (pin, tile):
             tab.set_pinned(True)
@@ -45,7 +45,7 @@ def exercise():
         QTest.qWait(80)
         marks = {}
         for n, tab in enumerate(pages):
-            ink = QColor(233, 39 + n * 4, 153)
+            ink = QColor(233, 39 + n * 2, 153)
             pixmap = QPixmap(20, 20)
             pixmap.fill(ink)
             bar.setTabIcon(tabs.indexOf(tab), QIcon(pixmap))
@@ -102,17 +102,18 @@ def exercise():
         until(lambda: not view._motion.isActive(), 'Mixed-delta mouse notch did not settle')
         view._motion.timeout.disconnect(capture_first)
         step = grip.value()
-        assert step >= 10 * line_step and first_frame and .35 * step < first_frame[0] < step, (step, first_frame)
+        assert step >= 20 * line_step and first_frame and .45 * step < first_frame[0] < step, (step, first_frame)
         grip.setValue(0)
-        witness = pages[4]  # The first icon can pass under Spaces on a fast swipe.
+        # Follow an icon which will still be fully visible after the swipe.
+        witness = pages[5]
         pad_home = mark(witness).y()
         wheel(pixels=-10, angle=-120, device=pad)
         pad_travel = pad_home - mark(witness).y()
-        assert pad_travel >= 70 and not view._motion.isActive()
+        assert pad_travel >= 140 and not view._motion.isActive()
         wheel(pixels=10, angle=120, state=phase.ScrollUpdate)
         assert mark(first) == first_at, 'Phased touch input treated its fallback angle as a detent'
         wheel(state=phase.ScrollBegin)
-        wheel(pixels=15, state=phase.ScrollUpdate)
+        wheel(pixels=8, state=phase.ScrollUpdate)
         pull = mark(first).y() - first_at.y()
         assert 0 < pull < 60 and row_top() == home + pull
         assert mark(pin) == pin_at and label('Spaces') == title_at
@@ -120,7 +121,7 @@ def exercise():
         assert bar._zen_rail_index(mark(tile)) == tabs.indexOf(tile)
         assert bar._zen_rail_index(mark(first)) == tabs.indexOf(first)
         assert view.offset == grip.value() == 0
-        wheel(pixels=15, state=phase.ScrollUpdate)
+        wheel(pixels=8, state=phase.ScrollUpdate)
         second = row_top() - home
         assert pull < second < 2 * pull, 'Further pressure must meet increasing resistance'
         QTest.qWait(160)
@@ -184,8 +185,8 @@ def exercise():
         before = grip.value()
         for _ in range(40):
             wheel(angle=-120)
-        until(lambda: not view._motion.isActive(), 'Burst did not settle')
-        assert 0 < grip.value() - before <= max(step, 3.25 * (bar.height() - view.boundary())) + 1, 'Unbounded burst backlog'
+        until(lambda: not view._motion.isActive() and not view._release.isActive(), 'Burst and recoil did not settle')
+        assert 0 < grip.value() - before <= max(step, 4 * (bar.height() - view.boundary())) + 1, 'Unbounded burst backlog'
 
         grip.setValue(grip.maximum())
         last_at = mark(last)

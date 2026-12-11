@@ -52,7 +52,7 @@ def exercise():
         # No extra web engines need to load a page. Unique real QIcons let us
         # locate a tab on the actual rendered surface, independently of both
         # the native and custom geometry/hit-test implementations.
-        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(25)]
+        pages = [tabs.currentWidget()] + [browser.tabopen(background=True, idx=tabs.count()) for _ in range(43)]
         loose, filed, first, last = pages[0], pages[2], pages[3], pages[-1]
         for tab in pages[:3]:
             tab.set_pinned(True)
@@ -61,7 +61,7 @@ def exercise():
         QTest.qWait(75)
         patterns, icons = {}, {}
         for n, tab in enumerate(pages):
-            color = QColor(229, 25 + n * 7, 113)
+            color = QColor(229, 25 + n * 5, 113)
             pixmap = QPixmap(20, 20)
             pixmap.fill(color)
             icons[tab] = QIcon(pixmap)
@@ -175,15 +175,15 @@ def exercise():
         move(start)
         QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, start))
         assert mark(first) == row and not changes and list(browser.widgets()) == pages
-        wheel(start, pixels=-11, receiver=grip)
-        assert row.y() - mark(first).y() >= 77, 'Wheel over the handle lost the fast sidebar swipe'
-        wheel(start, pixels=11, receiver=grip)
+        wheel(start, pixels=-6, receiver=grip)
+        assert row.y() - mark(first).y() >= 84, 'Wheel over the handle lost the fast sidebar swipe'
+        wheel(start, pixels=6, receiver=grip)
         move(pin)
 
         # Real Qt trackpad phases over a fixed pin. Even a small displacement
         # moves the folder heading, filed pin and regular row by the same amount.
         wheel(pin, phase=Qt.ScrollPhase.ScrollBegin)
-        wheel(pin, pixels=-3, phase=Qt.ScrollPhase.ScrollUpdate)
+        wheel(pin, pixels=-2, phase=Qt.ScrollPhase.ScrollUpdate)
         wheel(pin, phase=Qt.ScrollPhase.ScrollEnd)
         until(lambda: mark(first) != row, 'Pixel scrolling did not move the body')
         QTest.qWait(250)
@@ -467,7 +467,7 @@ def exercise():
         travel(regular[0])
         assert lip(frame()) == profiles[regular[0]]
         closes_in_place()
-        for delta in (-2, 2):
+        for delta in (-1, 1):
             wheel(title, phase=Qt.ScrollPhase.ScrollBegin)
             assert lip(frame()) == closed_profile, 'An empty wheel phase opened the inlet'
             wheel(title, pixels=delta, phase=Qt.ScrollPhase.ScrollUpdate)
@@ -477,7 +477,7 @@ def exercise():
         grip.setValue(grip.value() + 1)
         assert min(lip(frame())) < min(closed_profile), 'A scrollbar seek left the inlet shut'
         closes_in_place()
-        wheel(title, angle=4)  # A small wheel glide stays inside this same row.
+        wheel(title, angle=1)  # Keep the destination inside the same row, away from the fold's gap.
         until(lambda: min(lip(frame())) < min(closed_profile), 'Wheel glide left the inlet shut')
         until(lambda: lip(frame()) == closed_profile, 'Inlet stayed open after the wheel glide')
         travel(0)
@@ -745,7 +745,7 @@ def exercise():
         tabs.set_page_title(0, 'Books & notes')
         assert 'Books & notes' in cue.accessibleDescription()
         wheel(cue.geometry().center(), pixels=17, receiver=cue)
-        assert grip.maximum() - grip.value() >= 119, 'Wheel over the compass lost the fast sidebar swipe'
+        assert grip.maximum() - grip.value() >= 238, 'Wheel over the compass lost the fast sidebar swipe'
         click(cue.geometry().center())
         assert mark(top) and not compass() and not changes and top.scroller.pos_px() == reading_position
         grip.setValue(grip.value() + 10)  # Leave the active row clipped but its icon visible.

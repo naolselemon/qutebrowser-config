@@ -68,7 +68,10 @@ def exercise():
         pos = rect(active).center()
         next_tab = pages[4]
         idle = face(next_tab)
-        step = round((rect(next_tab).center().y() - pos.y()) / 7.5)
+        roll(pos, pixels=-1)
+        pixels_per_unit = grip.value()
+        grip.setValue(0)
+        step = round((rect(next_tab).center().y() - pos.y()) / pixels_per_unit)
         move(pos)
         cursor = QCursor.pos()
         for _ in range(2):
@@ -86,7 +89,8 @@ def exercise():
         until(bar._zen_tab_peek.isVisible, 'Real mouse movement did not restore tab peek')
         # A real detent in the same spot must scroll, not fall through to QTabBar.
         roll(pos + QPoint(3, 0), angle=-120)
-        until(lambda: not bar._zen_rail_viewport._motion.isActive(), 'Wheel never settled')
+        view = bar._zen_rail_viewport
+        until(lambda: not view._motion.isActive() and not view._release.isActive(), 'Wheel and edge recoil never settled')
         assert grip.value() > step * 2 and not bar._zen_tab_peek.isVisible()
         resting = under(pos + QPoint(3, 0))
         assert resting is not None and resting is not active
