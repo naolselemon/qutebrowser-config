@@ -14,8 +14,7 @@ c.aliases.pop('@go', None)
 # The exact @google token becomes a spaced Google pill without a close button.
 # Backspace removes an empty pill. Long input retains native editing/scrolling.
 
-# Zen-inspired layout: 186px sidebar, compact mode by default.
-# Only browser chrome is translucent; pages and the centered command stay opaque.
+# Compact mode by default. The sidebar stays opaque over the page.
 # Press comma, then z for 180ms fades; :config-source reloads these settings.
 c.fonts.default_family = ['Adwaita Sans', 'sans-serif']
 c.fonts.default_size = '11pt'
@@ -28,7 +27,7 @@ c.window.transparent = True
 c.tabs.position = 'left'
 c.tabs.new_position.unrelated = 'first'
 c.tabs.new_position.related = 'first'
-c.tabs.width = 186
+c.tabs.width = 220
 c.tabs.favicons.scale = 0.95
 c.tabs.show = 'switching'
 c.tabs.show_switching_delay = 1200

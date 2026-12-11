@@ -64,14 +64,17 @@ def exercise():
 
         away = QPoint(bar.width() + 40, bar.height() // 2)
         move(away)
-        selected = face(active)
         pos = rect(active).center()
         next_tab = pages[4]
-        idle = face(next_tab)
         roll(pos, pixels=-1)
         pixels_per_unit = grip.value()
         grip.setValue(0)
         step = round((rect(next_tab).center().y() - pos.y()) / pixels_per_unit)
+        # Capture the same destination pixels without the pointer, not a
+        # different part of the vertical sidebar gradient.
+        grip.setValue(step * pixels_per_unit)
+        selected, idle = face(active), face(next_tab)
+        grip.setValue(0)
         move(pos)
         cursor = QCursor.pos()
         for _ in range(2):

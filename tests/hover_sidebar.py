@@ -145,7 +145,7 @@ def exercise():
         approach('left')
         move(center())
         stays(False, 160, 'Glancing past the edge opened the rail')
-        landing = QPoint(100, center().y())  # Inside the open 186px rail, away from the edge.
+        landing = QPoint(100, center().y())  # Inside the open rail, away from the edge.
         move(landing)
         stays(False, 120, 'The whole closed rail became a hot zone')
         started = monotonic()
@@ -284,7 +284,7 @@ def exercise():
         # Compare each destination to its own visible, fully loaded baseline,
         # not the preceding tab. A transient resize still increments its JS
         # counter even if a later layout restores the original dimensions.
-        mate = b.tabopen(article.url(), background=False)
+        mate = b.tabopen(article.url(), background=False, idx=tabs.indexOf(article) + 1)
         until(lambda: js(mate, '!!document.getElementById("note")'), 'Second page did not load')
         until(lambda: not bar.isVisible(), 'Second page did not settle')
         mate_view = watch(mate)

@@ -49,7 +49,10 @@ _zen_error = _palette['red']
 _zen_warning = _palette['yellow']
 _zen_success = _palette['green']
 
-c.colors.tabs.bar.bg = _zen_chrome
+# The compact rail sits over web content. Keep the entire backing opaque.
+c.colors.tabs.bar.bg = (
+    'qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1f232f, stop:0.5 #1a1e29, stop:1 #171a24)'
+    if _palette['mode'] == 'dark' else _zen_bg)
 c.colors.tabs.odd.bg = 'transparent'
 c.colors.tabs.even.bg = 'transparent'
 c.colors.tabs.odd.fg = _zen_muted

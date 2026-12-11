@@ -84,6 +84,9 @@ class _Spaces(QObject):
         self.visible_owner = {}  # Path -> its visible heading, even inside a folded branch.
         self.counts = {}  # Path -> all pins in its subtree (including hidden split mates).
         self.peek_rows = {}  # Closed heading -> first four native indices, including split mates.
+        self.card_roots = ()
+        self.group_ends = set()  # Last painted pin before a heading or the end of the shelf.
+        self.first_regular = -1
         self.members = WeakKeyDictionary()
         self._filing = None
         self.changing = False
@@ -91,10 +94,11 @@ class _Spaces(QObject):
         self.pin_total = 0
         self.shelf_has_pins = False
         self.loose_total = 0
+        self.pin_rows = ()  # Per-window capacities, in order. Unspecified rows fill automatically.
         self.loose_rows = 0
         self.visible_indices = ()  # Includes zero-height folded bands, but not hidden split mates.
         self.folded_rows = set()
-        self.grid = {}  # Native index -> the (at most three) members sharing its visual row.
+        self.grid = {}  # Loose pins share a row; each filed pin has a full title row.
         self.paint_rows = []  # (Shared grid row, first visible pin ordinal), in native order.
         self.columns = self._columns()
         self.before = {}
@@ -263,12 +267,14 @@ class _Spaces(QObject):
         peek_rows = {}
         heads = {}
         columns = self._columns()
+        capacity = columns
         grid, row = {}, []
         paint_rows = []
-        group = None
+        group_ends = set()
+        last_filed = None
         visible_indices = []
         scope = set() if self.focus_root is not None else None
-        first_native = -1
+        first_native = first_regular = -1
         loose_rows = 0
         first = last = -1
         total = loose = 0
@@ -283,6 +289,8 @@ class _Spaces(QObject):
                 first_native = i
             if not tab.data.pinned:
                 if visible and scope is None:
+                    if first_regular < 0:
+                        first_regular = i
                     visible_indices.append(i)
                 continue
             total += 1
@@ -304,6 +312,9 @@ class _Spaces(QObject):
             if name is None:
                 loose += 1
             else:
+                if last_filed is not None and last_filed != name:
+                    group_ends.add(row[0])
+                    last_filed = None
                 owner = self.visible_owner[name]
                 if self.is_folded(owner):
                     if visible:
@@ -317,12 +328,14 @@ class _Spaces(QObject):
                     heads.setdefault(owner, i)  # First direct pin or first pin hidden by this fold.
             if visible:
                 if i not in folded:
-                    if group != name or len(row) == columns:
+                    if name is not None or len(row) == capacity:
                         row = []
-                    group = name
+                    last_filed = name
                     if not row:
                         paint_rows.append((row, visible_pins))
                         if name is None:
+                            capacity = (min(columns, self.pin_rows[loose_rows])
+                                        if loose_rows < len(self.pin_rows) else columns)
                             loose_rows += 1
                     row.append(i)
                     grid[i] = row
@@ -330,6 +343,8 @@ class _Spaces(QObject):
                     first = i
                 last = i
 
+        if last_filed is not None:
+            group_ends.add(row[0])
         for name in reversed(self.names):
             parent = self._parents[name]
             if parent is not None:
@@ -360,15 +375,18 @@ class _Spaces(QObject):
         projection_changed = self.focus_root != self._projected_root
         self._scope_indices, self._projected_root = scope, self.focus_root
         self.shelf_has_pins = has_pins
-        layout = (first, last, total, loose, before, tuple(pending), folded, grid, columns)
+        layout = (first, last, total, loose, before, tuple(pending), folded, grid, columns, first_regular)
         if projection_changed or layout != (self.first, self.last, self.pin_total, self.loose_total, self.before,
-                                            self.after, self.folded_rows, self.grid, self.columns):
+                                            self.after, self.folded_rows, self.grid, self.columns, self.first_regular):
             (self.first, self.last, self.pin_total, self.loose_total, self.before, self.after,
-             self.folded_rows, self.grid, self.columns) = layout
+             self.folded_rows, self.grid, self.columns, self.first_regular) = layout
+            self.group_ends = group_ends
             self.paint_rows = paint_rows
             self.header_anchors = tuple(sorted(before))
             self.heading_slots = {name: (index, slot) for index, entries in chain(before.items(), ((None, self.after),))
                                   for slot, (name, _) in enumerate(entries)}
+            self.card_roots = tuple(name for name in self.heading_slots
+                                    if name == self.focus_root or self._parents[name] is None)
             self.bar.refresh()
             self.bar.update()
         elif scope is not None and self.paint_rows != paint_rows:
@@ -418,6 +436,19 @@ class _Spaces(QObject):
         if sessions.session_manager is not None and not self.window.is_private:
             sessions.session_manager.save_autosave()
         self.bar.on_current_changed()  # Reveal the rail briefly in compact mode.
+
+    def set_pin_rows(self, text):
+        sizes = text.split()
+        if sizes == ['auto']:
+            rows = ()
+        elif sizes and all(size in ('1', '2', '3') for size in sizes):
+            rows = tuple(map(int, sizes))
+        else:
+            raise cmdutils.CommandError('Use 1–3 pins per row, e.g. :pin-rows 3 2 3, or :pin-rows auto.')
+        if rows != self.pin_rows:
+            self.pin_rows = rows
+            self.refresh_layout()
+            self._changed()
 
     def _name(self, text, *, new=False):
         name = _command_path(text)
@@ -952,7 +983,7 @@ class _Spaces(QObject):
 
     def snapshot(self, tabs):
         if not self.names:
-            return None
+            return [{'pin_rows': list(self.pin_rows)}] if self.pin_rows else None
         records = {}
         for name, collapsed in self.names.items():
             parent = self._parents[name]
@@ -966,6 +997,8 @@ class _Spaces(QObject):
             records[name] = record
             if collapsed:
                 record['collapsed'] = True
+        if self.pin_rows:
+            next(iter(records.values()))['pin_rows'] = list(self.pin_rows)
         if self._section_closed:
             # Add window metadata once. Older loaders still read every folder
             # and ignore the extra key, just as we accept their unmarked lists.
@@ -988,11 +1021,15 @@ class _Spaces(QObject):
         self.heading_info.clear()
         self.members.clear()
         self._section_closed = False
+        self.pin_rows = ()
         if isinstance(data, list):
             defined = set()  # An implicit parent may have its own record later.
             for entry in data:
                 if not isinstance(entry, dict):
                     continue
+                sizes = entry.get('pin_rows')
+                if isinstance(sizes, list) and all(type(n) is int and 1 <= n <= 3 for n in sizes):
+                    self.pin_rows = tuple(sizes)
                 indices = entry.get('tabs')
                 if not isinstance(indices, list):
                     continue
@@ -1118,9 +1155,21 @@ class _FocusKeys(QObject):
         return True
 
 
-for _name in ('space-create', 'space-add', 'space-remove', 'space-delete', 'space-list',
+for _name in ('pin-rows', 'space-create', 'space-add', 'space-remove', 'space-delete', 'space-list',
               'space-toggle', 'space-rename', 'space-move', 'space-undo', 'space-focus', 'space-unfocus'):
     objects.commands.pop(_name, None)
+
+
+@cmdutils.register(maxsplit=0)
+@cmdutils.argument('win_id', value=cmdutils.Value.win_id)
+def pin_rows(win_id, sizes: str = None):
+    """Set loose pins per row, e.g. :pin-rows 1 2 3. Use auto to reset."""
+    spaces = _at(win_id)
+    if sizes is None:
+        layout = ' '.join(map(str, spaces.pin_rows)) or 'auto'
+        message.info(f'Pin rows: {layout}. Use :pin-rows 1 2 3 or :pin-rows auto.')
+    else:
+        spaces.set_pin_rows(sizes)
 
 
 @cmdutils.register(maxsplit=0, no_cmd_split=True, no_replace_variables=True)

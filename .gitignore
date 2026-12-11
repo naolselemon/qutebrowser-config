@@ -6,6 +6,9 @@ __pycache__/
 !/config/core/*.py
 !/config/sidebar/
 !/config/sidebar/*.py
+!/config/sidebar/space-icons/
+!/config/sidebar/space-icons/*.svg
+!/config/sidebar/space-icons/LICENSE
 !/config/sidebar/tab-logos/
 !/config/sidebar/tab-logos/*.png
 !/config/sidebar/tab-logos/sources.json

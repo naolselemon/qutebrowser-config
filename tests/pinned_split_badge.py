@@ -68,33 +68,35 @@ def exercise():
         def split(tab):
             run(f'tab-split {tabs.indexOf(tab) + 1}')
 
-        # Both widths are three columns; 148 exercises the minimum-width grid.
-        for width in (148, 186):
+        # The cap holds from the narrowest three-column shelf to a wide rail.
+        for width in (148, 186, 280):
             run(f'set tabs.width {width}')
-            until(lambda: bar.width() == width and spaces.columns == 3, 'Three-column shelf did not reflow')
+            until(lambda: bar.width() == width and spaces.columns == 3, 'Loose shelf did not reflow')
             tabs.setCurrentWidget(a)
             plain = tile(a)
             split(b)
             assert row(b).isEmpty()
-            left = tile(a, strip=width == 186)
+            left = tile(a, strip=width == 280)
             run('split-focus')
             assert row(a).isEmpty()
-            right = tile(b, strip=width == 186)
+            right = tile(b, strip=width == 280)
             logo = bounds(left, lambda x, y: left.pixel(x, y) == pigment.rgb())
             panes = bounds(left, lambda x, y: left.pixel(x, y) != right.pixel(x, y))
             assert logo.width() >= 15 and logo.height() >= 15
             assert logo.right() + 2 <= panes.left() and panes.bottom() < left.height() - 14, (width, logo, panes)
             cy = panes.center().y()
             assert abs(cy - logo.center().y()) <= 1, (width, logo, panes)
-            paper = left.pixel(panes.center().x(), left.height() - 14)
+            # The background varies vertically; compare the hollow pane with its own scanline.
+            paper = left.pixel(1, cy)  # Inside the left rim and clear of the split badge.
             for x, solid, hollow in ((panes.left() + 1, left, right), (panes.right() - 1, right, left)):
                 assert solid.pixel(x, cy) == accent and hollow.pixel(x, cy) == paper, 'Wrong solid/open pane'
-                assert any(hollow.pixel(x, y) != paper for y in range(cy + 1, left.height() - 14)), 'Missing window rim'
+                assert any(hollow.pixel(x, y) != hollow.pixel(1, y)
+                           for y in range(cy + 1, left.height() - 14)), 'Missing window rim'
             foot = QRect(0, left.height() - 14, left.width(), 14)
             assert plain.copy(foot) == left.copy(foot) == right.copy(foot), 'Badge interfered with shortcut'
 
             run('space-mark')
-            marked = tile(b, strip=width == 186)
+            marked = tile(b, strip=width == 280)
             run('split-focus')
             marked_left = tile(a)
             marked_panes = bounds(marked, lambda x, y: marked.pixel(x, y) != marked_left.pixel(x, y))
@@ -107,7 +109,7 @@ def exercise():
             run('space-mark')
             assert tile(a) == left, 'Unmarking did not recenter the badge'
             run('split-separate')
-            assert tile(a, strip=width == 186) == plain, 'Separate did not restore original pin art'
+            assert tile(a, strip=width == 280) == plain, 'Separate did not restore original pin art'
 
         # Mixed splits retain native placements. The ordinary representative has
         # no pin tile; when the pin represents the pair its *physical* side wins.

@@ -26,6 +26,8 @@ def exercise():
         win.resize(870, 580); win.show(); win.activateWindow()
         run('set tabs.show always'); run('set tabs.width 238'); run('set messages.timeout 50')
         until(lambda: bar.isVisible() and bar.width() == 238, 'Rail did not open')
+        # The selection pulse also paints accent pixels as it travels across the marked rows.
+        bar._zen_rail_viewport._preference._set(False)
         dest = 'Notebook/Field notes'
         run('space-create ' + dest)
         run('space-create Shelf')
@@ -39,7 +41,8 @@ def exercise():
             site = root / 'site'
             shutil.copyfile(Path(os.environ['QUTE_TEST_CONFIG']).parent / 'sidebar/tab-logos' / (host + '.png'), site / (host + '.png'))
             (site / (host + '.html')).write_text(f'<title>{title}</title><link rel="icon" href="{host}.png">')
-            t = browser.tabopen(QUrl(f'{os.environ["QUTE_TEST_ORIGIN"]}/{host}.html'), background=False, related=False)
+            # The shift-range case below needs reading, ordinary, then the split in native order.
+            t = browser.tabopen(QUrl(f'{os.environ["QUTE_TEST_ORIGIN"]}/{host}.html'), background=False, idx=tabs.count())
             until(lambda: tabs.page_title(tabs.indexOf(t)) == title and not tabs.tabIcon(tabs.indexOf(t)).isNull(), title)
             if pin is not None:
                 run('space-add ' + pin if pin else 'tab-pin')

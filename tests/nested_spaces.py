@@ -38,9 +38,9 @@ def exercise():
         window.resize(1200, 990)
         window.show()
         run('set tabs.show always')
-        run('set tabs.width 265')
+        run('set tabs.width 280')
         run('set messages.timeout 50')
-        until(lambda: bar.isVisible() and bar.width() == 265, 'Shelf not visible')
+        until(lambda: bar.isVisible() and bar.width() == 280, 'Shelf not visible')
 
         def page(title, path=None):
             file = root / (title + '.html')
@@ -140,7 +140,8 @@ def exercise():
         visible_pair = [t for t in (left, right) if not tile(t).isEmpty()]
         assert len(visible_pair) == 1
         cell = tile(visible_pair[0])
-        assert cell.top() == tile(third).top() and cell.right() < tile(third).left()
+        assert cell.bottom() < tile(third).top() and cell.left() == tile(third).left()
+        assert cell.width() == tile(third).width() and cell.width() > bar.width() // 2
         assert tile(direct).bottom() < tile(escaped).top() < cell.top() < tile(sibling).top()
 
         tabs.setCurrentWidget(left)

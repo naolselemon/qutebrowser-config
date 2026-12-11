@@ -21,11 +21,11 @@ from qutebrowser.qt.core import (
     QVariantAnimation, Qt,
 )
 from qutebrowser.qt.gui import (
-    QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPalette,
+    QColor, QCursor, QFont, QGuiApplication, QLinearGradient, QPainter, QPalette,
     QIcon, QPainterPath, QPen, QPixmap,
     QTextLayout, QTextOption,
 )
-from qutebrowser.qt.widgets import QStyle, QStyleOptionTab, QTabBar, QTabWidget, QToolButton, QToolTip, QWidget
+from qutebrowser.qt.widgets import QStyle, QStyleOptionTab, QTabBar, QTabWidget, QToolTip, QWidget
 from qutebrowser.utils import message, objreg
 
 
@@ -34,7 +34,7 @@ _VERTICAL_TAB_SHAPES = (
     QTabBar.Shape.TriangularWest, QTabBar.Shape.TriangularEast,
 )
 
-_TAB_NUMBER_PX = 9
+_TAB_NUMBER_PX = 10
 
 
 # Keep native title, audio indicator and favicon painting; reserve the right margin for the address.
@@ -75,50 +75,19 @@ def _draw_tab_control(style, element, option, painter, widget=None):
     style._draw_indicator(layouts, option, painter)
 
 
-def _draw_tab_face(painter, row, notch, accent, foreground, *, selected, hovered):
-    left, top, right, bottom = row.left(), row.top(), row.right(), row.bottom()
-    mid = row.center().y()
-    cut = min(12.0, row.height() * 0.42)
-    lip = 4
-    face = QPainterPath(QPointF(left + lip, top))
-    face.lineTo(right - cut - 2, top)
-    face.quadTo(right - cut, top, right - cut + 1, top + 1)
-    face.lineTo(right - 1, top + cut - 1)
-    face.quadTo(right, top + cut, right, top + cut + 2)
-    face.lineTo(right, bottom - lip)
-    face.quadTo(right, bottom, right - lip, bottom)
-    face.lineTo(left + lip, bottom)
-    face.quadTo(left, bottom, left, bottom - lip)
-    if notch:
-        # The left edge cups the rail node without covering the favicon.
-        face.cubicTo(left, bottom - 8, left + notch, mid + 6, left + notch, mid)
-        face.cubicTo(left + notch, mid - 6, left, top + 8, left, top + lip)
-    else:
-        face.lineTo(left, top + lip)
-    face.quadTo(left, top, left + lip, top)
-    face.closeSubpath()
-
+def _draw_tab_face(painter, row, accent, selected, hovered):
+    if not (selected or hovered):
+        return
     if selected:
-        enamel = QLinearGradient(row.topLeft(), row.bottomRight())
-        enamel.setColorAt(0, _tint(accent, 0.31))
-        enamel.setColorAt(0.68, _tint(accent, 0.18))
-        enamel.setColorAt(1, _tint(accent, 0.09))
-        painter.setBrush(enamel)
-        rim = QLinearGradient(row.topLeft(), row.bottomRight())
-        rim.setColorAt(0, _tint(accent, 0.72))
-        rim.setColorAt(1, _tint(accent, 0.28))
-        painter.setPen(QPen(rim, 1))
+        wash = QLinearGradient(row.topLeft(), row.topRight())
+        wash.setColorAt(0, _tint(accent, .32))
+        wash.setColorAt(1, _tint(accent, .15))
+        painter.setBrush(wash)
+        painter.setPen(QPen(_tint(accent, .47)))
     else:
-        tint = accent if hovered else foreground
-        painter.setBrush(_tint(tint, 0.14 if hovered else 0.058))
-        painter.setPen(QPen(_tint(tint, 0.37 if hovered else 0.15)))
-    painter.drawPath(face)
-
-    if selected:
-        # A short inset edge reveals the upper corner's bevel.
-        painter.setPen(QPen(_tint(accent, 0.42)))
-        painter.drawLine(QPointF(right - cut - 2, top + 3),
-                         QPointF(right - 4, top + cut + 1))
+        painter.setBrush(_tint(accent, .11))
+        painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawRoundedRect(row, 8, 8)
 
 
 def _rail_well(layouts):
@@ -262,53 +231,44 @@ def _draw_tab_rail(option, layouts, painter):
     rect = QRectF(option.rect)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    row = rect.adjusted(6.5, 3.5, -5.5, -3.5)
+    row = rect.adjusted(9.5, 1.5, -9.5, -1.5)
     well = _rail_well(layouts)
     center = QRectF(well).center() if well.isValid() else None
-    notch = 0
-    if center is not None:
-        row.setLeft(max(row.left(), center.x() - 5.5))
-        notch = min(12.0, max(0, layouts.text.left() - row.left() - 4))
-    _draw_tab_face(painter, row, notch, accent, foreground,
-                   selected=selected, hovered=hovered)
+    _draw_tab_face(painter, row, accent, selected, hovered)
 
     if center is not None:
         has_icon = not option.icon.isNull()
         radius = 3.5
         if has_icon:
             radius = min(max(well.width(), well.height()) / 2 + 2, rect.height() / 2 - 2)
-        rail = _tint(foreground, 0.27)
         root = _rail_trail_root(tab)
         related = root is not None and root == _rail_trail_root(tabs.currentWidget())
         above = related and root == _rail_trail_root(tabs.widget(option.tabIndex - 1))
         below = related and root == _rail_trail_root(tabs.widget(option.tabIndex + 1))
-        position = QStyleOptionTab.TabPosition
         upper = center.y() - radius - 1
         lower = center.y() + radius + 1
-        if upper > rect.top() and option.position not in (position.Beginning, position.OnlyOneTab):
-            w = 2 if above else 1
-            painter.fillRect(QRectF(center.x() - w / 2, rect.top(), w, upper - rect.top()),
-                             _tint(accent, 0.8) if above else rail)
-        if lower < rect.bottom() and option.position not in (position.End, position.OnlyOneTab):
-            w = 2 if below else 1
-            painter.fillRect(QRectF(center.x() - w / 2, lower, w, rect.bottom() - lower),
-                             _tint(accent, 0.8) if below else rail)
+        if above and upper > rect.top():
+            painter.fillRect(QRectF(center.x() - 1, rect.top(), 2, upper - rect.top()), _tint(accent, .8))
+        if below and lower < rect.bottom():
+            painter.fillRect(QRectF(center.x() - 1, lower, 2, rect.bottom() - lower), _tint(accent, .8))
 
         # Carry the native load/error color on the rail instead of drawing a second marker.
         indicator = option.palette.base().color()
-        if not layouts.indicator.isValid() or not indicator.isValid():
-            indicator = accent if selected else foreground
+        loading = layouts.indicator.isValid() and indicator.isValid() and indicator != accent
         sleeping = _tab_is_sleeping(tab)
+        if has_icon and not (sleeping or loading or related):
+            radius = 0
         if sleeping:
             pen = QPen(_tint(foreground, 0.78), 1.25)
             pen.setDashPattern([1.0, 2.4])
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         else:
-            pen = QPen(_tint(indicator, 0.98 if selected else 0.48), 1.4 if selected else 1)
-        painter.setPen(pen)
-        painter.setBrush(accent if selected and not has_icon and not sleeping
-                         else Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(center, radius, radius)
+            pen = QPen(_tint(indicator if loading else foreground, .8), 1.2)
+        if radius:
+            painter.setPen(pen)
+            painter.setBrush(accent if selected and not has_icon and not sleeping
+                             else Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(center, radius, radius)
         if related and not selected:
             # Leave the sleep/error ring intact. A crescent still identifies
             # related tabs when unrelated rows separate them on the rail.
@@ -324,6 +284,9 @@ def _draw_tab_rail(option, layouts, painter):
 (_LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT,
  _SPACES_HEADER, _FOLDER_HEADER) = MainWindow._zen_rail_metrics
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
+_FILED_PITCH = 39
+_TABS_HEADER = MainWindow._zen_tabs_header
+_cards = MainWindow._zen_space_cards
 
 
 def _shelf_padding(bar, index):
@@ -336,15 +299,19 @@ def _shelf_padding(bar, index):
     # Folder headers borrow native row padding, never tab indexes.
     first_folder = next(iter(spaces.before), -1)
     top = _LOOSE_TOP if index == spaces.first and spaces.loose_total else 0
+    if index == getattr(spaces, 'first_regular', -1):
+        top += _TABS_HEADER
     if getattr(spaces, 'section_collapsed', False):
         # The closed cabinet needs only its title, after the last loose pin
         # or above the first native band when there are no loose tiles.
         header = _SPACES_HEADER if index == spaces.last else 0
-        return (top, header) if spaces.shelf_has_pins else (header, 0)
+        return (top, header) if spaces.shelf_has_pins else (top + header, 0)
     if index == first_folder:
         top += _SPACES_HEADER
     top += _FOLDER_HEADER * len(spaces.before.get(index, ()))
     bottom = _SHELF_TAIL + _FOLDER_HEADER * len(spaces.after) if index == spaces.last else 0
+    if index in getattr(spaces, 'group_ends', ()):
+        bottom += 10
     if index == spaces.last and spaces.after and not spaces.before:
         bottom += _SPACES_HEADER  # All folders are empty, below the last loose pin.
     if not getattr(spaces, 'shelf_has_pins', spaces.pin_total):  # A padding host carries the empty shelf.
@@ -363,6 +330,8 @@ def _pin_size(bar, index, size):
         # Remove only the row height; keep its folder and shelf padding.
         return QSize(size.width(), top + bottom)
     if bar._tab_pinned(index):
+        if spaces is not None and index >= spaces.loose_total:
+            return QSize(size.width(), top + bottom + _FILED_PITCH)
         row = getattr(spaces, 'grid', {}).get(index)
         # Each member keeps a native band for scrolling/keyboard focus. The
         # bands sum to exactly one painted row, including a partial final row.
@@ -384,11 +353,20 @@ def _min_tab_size(bar, index, ellipsis=True):
     return _pin_size(bar, index, _min_tab_size._rounded_original(bar, index, ellipsis))
 
 
-def _pin_cell(band, y, col, columns):
-    inset = 14
+def _pin_rect(band, y, spaces, index, col, row_size):
+    if spaces is not None and index >= spaces.loose_total:
+        tab = spaces.tabs.widget(index)
+        name = spaces.members.get(tab) if tab is not None else None
+        if name is not None:
+            left = _cards.inset(spaces, name, band.width())
+            right = 20 if band.width() >= 232 else 16
+            return QRect(band.left() + left, y, max(0, band.width() - left - right), _FILED_PITCH - 4)
+    # Use the visible members, not the row capacity. Share the rounding
+    # boundaries so an incomplete row reaches both margins with even gaps.
+    inset = 12
     span = band.width() - 2 * inset + _PIN_GAP
-    x = span * col // columns
-    width = span * (col + 1) // columns - x - _PIN_GAP
+    x = span * col // row_size
+    width = span * (col + 1) // row_size - x - _PIN_GAP
     return QRect(band.left() + inset + x, y, max(0, width), _PIN_HEIGHT)
 
 
@@ -423,8 +401,8 @@ def _rail_row(bar, index):
             band = view.band(anchor).translated(0, -view.loose_shift())
         else:
             band = _body_band(view, anchor)
-        return _pin_cell(band, band.top() + _shelf_padding(bar, anchor)[0] + 2,
-                         col, getattr(spaces, 'columns', 3))
+        return _pin_rect(band, band.top() + _shelf_padding(bar, anchor)[0] + 2,
+                         spaces, index, col, len(row) if row else 1)
     top, bottom = _shelf_padding(bar, index)
     band = _body_band(view, index) if view else bar.tabRect(index)
     return band.adjusted(0, top, 0, -bottom)
@@ -604,84 +582,7 @@ def _folder_at(bar, pos):
     return hit[0] if hit else None
 
 
-def _draw_folder_icon(painter, x, y, accent, paper, folded):
-    """A tabbed back, paper edge and projecting lip; a shut file has a flat face."""
-    painter.save()
-    painter.translate(x, y)
-    pen = QPen(accent, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    painter.setPen(pen)
-    back = QPainterPath(QPointF(1, 13))
-    back.lineTo(1, 1)
-    back.quadTo(1, 0, 2, 0)
-    back.lineTo(7, 0)
-    back.lineTo(9, 2)
-    back.lineTo(17, 2)
-    back.quadTo(18, 2, 18, 3)
-    back.lineTo(18, 13)
-    back.closeSubpath()
-    painter.setBrush(_tint(accent, .19))
-    painter.drawPath(back)
-    if not folded:
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(paper)
-        painter.drawRoundedRect(QRectF(3.5, 3.5, 12.5, 6), 1, 1)
-    lip = QPainterPath(QPointF(1.5, 13))
-    lip.lineTo(3 if folded else 4.5, 4.5 if folded else 7)
-    lip.lineTo(18 if folded else 20, 4.5 if folded else 7)
-    lip.lineTo(17.5, 13)
-    lip.closeSubpath()
-    painter.setPen(pen)
-    painter.setBrush(accent)
-    painter.drawPath(lip)
-    painter.restore()
-
-
-def _folder_font(base):
-    font = QFont(base)
-    font.setWeight(QFont.Weight.DemiBold)
-    font.setPixelSize(12)
-    return font
-
-
-def _folder_badge(line, number, metrics):
-    width = max(16, metrics.horizontalAdvance(number) + 7)
-    compact = line.width() < width + 84
-    return QRect(line.right() - width - (5 if compact else 20), line.center().y() - 8, width, 16), compact
-
-
-def _folder_speaker(bar, name, badge, folded):
-    sound = getattr(bar, '_zen_sound', None)
-    if folded and sound is not None and sound.has_sound(name):
-        return QRect(badge.left() - 18, badge.top(), 16, badge.height())
-
-
-def _draw_folder_speaker(painter, rect, accent):
-    painter.save()
-    painter.translate(rect.topLeft())
-    horn = QPainterPath(QPointF(2, 6))
-    horn.lineTo(5, 6)
-    horn.lineTo(9, 3)
-    horn.lineTo(9, 13)
-    horn.lineTo(5, 10)
-    horn.lineTo(2, 10)
-    horn.closeSubpath()
-    painter.fillPath(horn, accent)
-    wave = QPainterPath(QPointF(11.5, 4.5))
-    wave.quadTo(15.5, 8, 11.5, 11.5)
-    painter.strokePath(wave, QPen(accent, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.restore()
-
-
-def _folder_part(bar, hit, pos):
-    name, count, line = hit
-    if bar._zen_spaces.is_folded(name):
-        badge, _ = _folder_badge(line, str(count), QFontMetrics(_folder_font(bar.font()), bar))
-        if badge.contains(pos):
-            return 'count', badge
-        speaker = _folder_speaker(bar, name, badge, True)
-        if speaker is not None and speaker.contains(pos):
-            return 'sound', speaker
-    return 'heading', line
+_folder_part = _cards.part
 
 
 def _closed_badge_at(bar, pos):
@@ -694,395 +595,6 @@ def _folder_click_target(bar, pos):
     hit = _folder_hit(bar, pos)
     if hit is not None:
         return hit[0], _folder_part(bar, hit, pos)[0] == 'sound'
-
-
-def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font):
-    painter.save()
-    painter.setFont(_folder_font(small_font))
-    metrics = painter.fontMetrics()
-
-    current = spaces.tabs.currentWidget()
-    active = spaces.visible_owner.get(spaces.name_of(current)) if current is not None else None
-    focus = getattr(spaces, 'focus_root', None)
-    base_depth = spaces.heading_info[focus][1] if focus else 0
-    damage = region.boundingRect()
-    for name, count, line in _folder_lines(bar, spaces, damage.top(), damage.bottom()):
-        if not region.intersects(line):
-            continue
-        folded = spaces.is_folded(name)
-        if name == active:
-            painter.setBrush(_tint(accent, 0.17 if folded else 0.11))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(QRectF(line.adjusted(3, 2, -3, -2)), 5, 5)
-        label, depth = spaces.heading_info[name]
-        depth -= base_depth
-        number = str(count)
-        badge, compact = _folder_badge(line, number, metrics)
-        speaker = _folder_speaker(bar, name, badge, folded)
-        # Keep the badge and a readable label even in a deep tree. The whole
-        # row remains clickable; neither nesting nor narrow mode shrinks tiles.
-        text_left = 30 if compact else 36
-        text_right = badge.width() + (9 if compact else 24)
-        if speaker is not None:
-            text_right = line.right() - speaker.left() + 4
-        indent = min(11 * depth, max(0, line.width() - text_left - text_right - 32))
-        x = line.left() + (6 if compact else 8) + indent
-        cy = line.center().y()
-        icon_fits = speaker is None or x + 19 < speaker.left()
-        if depth and icon_fits:
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(_tint(accent, .48), 1))
-            branch = QPainterPath(QPointF(x - 5, cy - 7))
-            branch.lineTo(x - 5, cy - 2)
-            branch.quadTo(x - 5, cy, x - 3, cy)
-            branch.lineTo(x - 1, cy)
-            painter.drawPath(branch)
-        if icon_fits:
-            _draw_folder_icon(painter, x, cy - 6.5, accent, foreground, folded)
-        if speaker is not None:
-            _draw_folder_speaker(painter, speaker, accent)
-        x = line.right() - (0 if compact else 15)
-        if not compact and name != focus:
-            ink = QPen(accent, 1.35, Qt.PenStyle.SolidLine,
-                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(ink)
-            chevron = QPainterPath()
-            if folded:
-                chevron.moveTo(x + 1, cy - 3)
-                chevron.lineTo(x + 4, cy)
-                chevron.lineTo(x + 1, cy + 3)
-            else:
-                chevron.moveTo(x, cy - 2)
-                chevron.lineTo(x + 3, cy + 1)
-                chevron.lineTo(x + 6, cy - 2)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(chevron)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_tint(accent, .10))
-        painter.drawRoundedRect(badge, 4, 4)
-        painter.setPen(foreground)
-        painter.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), number)
-        text = line.adjusted(text_left + indent, 0, -text_right, 0)
-        painter.drawText(text, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         metrics.elidedText(label, Qt.TextElideMode.ElideRight, max(0, text.width())))
-    painter.restore()
-
-
-_Stop = namedtuple('_Stop', 'path label x width')
-_DISCLOSURE_PITCH = 14  # Space between station labels and the trailing fold chevron.
-
-
-def _station_layout(width, count, path, font, headings, focus):
-    """Keep the leaf and the fitting suffix of its ancestors, with their original paths."""
-    root_font = QFont(font)
-    root_font.setPixelSize(13)
-    root_font.setWeight(QFont.Weight.DemiBold)
-    label_font = QFont(font)
-    label_font.setPixelSize(11)
-    root_fm, fm = QFontMetrics(root_font), QFontMetrics(label_font)
-    # Spend surplus width on the paper margins, not the compact leaf's text.
-    left = min(22, max(14, (width - 88) // 2))
-    right = width - left - _DISCLOSURE_PITCH
-    span = max(0, right - left)
-    root = '‹ Spaces' if focus else 'Spaces'
-    root_width = root_fm.horizontalAdvance(root) + 1
-    tally = '' if path else f'{count:02d}'
-    if not path:
-        root = root_fm.elidedText(root, Qt.TextElideMode.ElideRight,
-                                  max(0, span - fm.horizontalAdvance(tally) - 6))
-    elif span - root_width - 8 < min(27, fm.horizontalAdvance(headings[path][0])):
-        root = '‹' if focus else ''  # Keep the way out even on a narrow rail.
-    root_width = max(9, root_fm.horizontalAdvance(root) + 1)
-    stops = [_Stop('/' if focus else '', root, left, root_width)]
-    room = span - root_width - 8
-    if path and room >= 9:
-        leaf = fm.elidedText(headings[path][0], Qt.TextElideMode.ElideMiddle, room)
-        labels = [(path, leaf, max(9, fm.horizontalAdvance(leaf) + 1))]
-        used = labels[0][2]
-        while path != focus and (parent := path.rpartition('/')[0]):
-            label = headings[parent][0]
-            w = max(9, fm.horizontalAdvance(label) + 1)
-            if used + 8 + w > room:
-                break
-            labels.append((parent, label, w))
-            path = parent
-            used += 8 + w
-        gap = 8 + min(30, max(0, room - used) / len(labels))
-        x = left + root_width
-        for path, label, w in reversed(labels):
-            x += gap
-            stops.append(_Stop(path, label, x, w))
-            x += w
-    return root_font, label_font, stops, tally
-
-
-class _StationButton(QToolButton):
-    """Accessible target over the shared painted name and dot, not over the track."""
-
-    def __init__(self, stations):
-        super().__init__(stations.view.bar)
-        self.stations = stations
-        self.path = None
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # A pointer click leaves keyboard focus alone.
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
-        self.installEventFilter(stations.view)  # Wheel remains rail scrolling even over a station.
-        self.clicked.connect(self._activate)
-
-    def _activate(self):
-        if self.path == '/':
-            self.stations.view.bar._zen_spaces.leave_focus()
-        else:
-            self.stations.view.scroll_to_station(self.path)
-
-    def mousePressEvent(self, event):
-        self.stations.cancel_press()
-        if event.button() == event.buttons() == Qt.MouseButton.LeftButton:
-            self.stations.pressed = self
-            self._origin = event.position().toPoint()
-            self.setDown(True)
-        event.accept()  # Never propagate a non-left press into the native tab behind us.
-
-    def mouseDoubleClickEvent(self, event):
-        self.stations.cancel_press()
-        event.accept()
-
-    def _inside_click(self, event):
-        pos = event.position().toPoint()
-        return (self.rect().contains(pos) and
-                (pos - self._origin).manhattanLength() < QGuiApplication.styleHints().startDragDistance())
-
-    def mouseMoveEvent(self, event):
-        if self.stations.pressed is self and not self._inside_click(event):
-            self.stations.cancel_press()
-        event.accept()
-
-    def mouseReleaseEvent(self, event):
-        activate = (self.stations.pressed is self and event.button() == Qt.MouseButton.LeftButton
-                    and self._inside_click(event))
-        self.stations.cancel_press()
-        event.accept()
-        if activate:
-            self.click()
-
-    def event(self, event):
-        if (event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate, QEvent.Type.Hide)
-                and self.stations.pressed is self):
-            self.stations.cancel_press()
-        return super().event(event)
-
-    def paintEvent(self, _event):
-        if self.underMouse() or self.hasFocus() or self.isDown():
-            accent = QColor(MainWindow._zen_theme_palette['accent'])
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setBrush(_tint(accent, .20 if self.isDown() else .09))
-            p.setPen(QPen(_tint(accent, .85 if self.hasFocus() else .50), 1))
-            p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 4, 4)
-            p.end()
-
-
-class _SectionDisclosure(_StationButton):
-    def _activate(self):
-        self.stations.view.bar._zen_spaces.toggle_section()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QPen(QColor(MainWindow._zen_theme_palette['accent']), 1.6,
-                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.translate(self.width() - 8., self.height() / 2.)
-        if self.isChecked():
-            p.rotate(-90)  # Closed points into the section; open points down.
-        tip = QPainterPath(QPointF(-3.5, -1.5))
-        tip.lineTo(0, 2.)
-        tip.lineTo(3.5, -1.5)
-        p.drawPath(tip)
-        p.end()
-
-
-class _StationControls:
-    """Pool just the visible stops. Re-layout on route/geometry changes, not animation frames."""
-
-    label_top = 16
-    label_height = 17
-    track_y = 39.5
-
-    def __init__(self, view):
-        self.view = view
-        self.buttons = []
-        self.pressed = self.face = self._key = None
-        self.disclosure = _SectionDisclosure(self)
-        self.disclosure.setCheckable(True)
-        self.disclosure.hide()
-        self.place()
-
-    def cancel_press(self):
-        if self.pressed is not None:
-            self.pressed.setDown(False)
-            self.pressed = None
-
-    def place(self):
-        view, bar = self.view, self.view.bar
-        spaces = getattr(bar, '_zen_spaces', None)
-        shown = bar.vertical and spaces is not None and spaces.names and 0 <= spaces.last < bar.count()
-        focus = getattr(spaces, 'focus_root', None)
-        route = view.route
-        if focus and route != focus and not route.startswith(focus + '/'):
-            route = focus
-        collapsed = getattr(spaces, 'section_collapsed', False)
-        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus, collapsed) if shown else None
-        if key == self._key:
-            return
-        self._key = key
-        self.cancel_press()
-        stops = ()
-        if key is not None:
-            self.face = _station_layout(*key[:4], spaces.heading_info, focus)
-            stops = self.face[2]
-            _, font, _, tally = self.face
-            right = bar.width() - stops[0].x + 3
-            width = _DISCLOSURE_PITCH + 6 + (QFontMetrics(font).horizontalAdvance(tally) + 3 if tally else 0)
-            self.disclosure.setGeometry(right - width, view.cabinet_top() + self.label_top - 3,
-                                        width, self.label_height + 6)
-            self.disclosure.setChecked(collapsed)
-            action = 'Expand Spaces' if collapsed else 'Collapse Spaces'
-            self.disclosure.setAccessibleName(action)
-            self.disclosure.setToolTip(action + ' (:space-toggle)')
-            self.disclosure.show()
-        else:
-            self.face = None
-            self.disclosure.hide()
-        for i, stop in enumerate(stops):
-            if i == len(self.buttons):
-                self.buttons.append(_StationButton(self))
-            button = self.buttons[i]
-            if stop.path != button.path:
-                button.path = stop.path
-                exiting = stop.path == '/'
-                name = ('Exit folder focus' if exiting else 'Scroll to ' +
-                        (spaces.heading_info[stop.path][0] if stop.path else 'top of rail'))
-                button.setAccessibleName(name)
-                button.setAccessibleDescription('Restore the full sidebar' if exiting else stop.path)
-                button.setToolTip('Return to all spaces (Esc)' if exiting else '')
-            hit_top = self.label_top - 2 if stop.label else int(self.track_y) - 4
-            button.setGeometry(round(stop.x) - 2, view.cabinet_top() + hit_top,
-                               stop.width + 4, int(self.track_y) + 5 - hit_top)
-            button.show()
-        for button in self.buttons[len(stops):]:
-            button.hide()
-
-    def dispose(self):
-        self.cancel_press()
-        self.disclosure.hide()
-        self.disclosure.deleteLater()
-        for button in self.buttons:
-            button.hide()
-            button.deleteLater()
-
-
-@lru_cache(maxsize=256)
-def _folder_leaf(l, r, shoulder, floor, flex):
-    """The cut edge bows towards the index tab; the foot stays in its dock."""
-    width = r - l
-    radius = min(3.5, width * .055)
-    shoulder -= 1.05 * flex
-    rise = min(6. + .65 * flex, width * .075)
-    shoulder_end = l + min(78. + 2.4 * flex, width * .36 + flex)
-    y = shoulder - rise
-    path = QPainterPath(QPointF(l, floor))
-    path.lineTo(l, y + radius)
-    path.quadTo(l, y, l + radius, y)
-    path.lineTo(shoulder_end - radius, y)
-    path.cubicTo(shoulder_end + 1, y, shoulder_end + rise, shoulder, shoulder_end + rise + radius, shoulder)
-    path.lineTo(r - radius, shoulder)
-    path.quadTo(r, shoulder, r, shoulder + radius)
-    path.lineTo(r, floor)
-    return path  # Brush closes the foot; the pen leaves it to the dock.
-
-
-def _back_pages(p, l, r, front, depth, flex, paper, edge):
-    # One permanent flyleaf. Each passed row slips a sheet in at the front;
-    # beyond four exposed edges the oldest slips out at the back. No history,
-    # timer or extra layout height, even thousands of tabs into the rail.
-    depth += 1
-    whole = int(depth)
-    p.setBrush(paper)
-    for i in range(max(0, whole - 4), whole + bool(depth > whole)):
-        age = depth - i
-        fade = min(1., 5. - age)
-        if fade <= 0:
-            continue
-        # Spacing contracts into the distance. The nearest sheet takes up
-        # the cover's bend; the others are held flatter by the stack.
-        inset = age * (3.05 - .09 * age)
-        x, end = l + inset, r - inset
-        if end - x < 14:
-            continue
-        y = front - age * (2.1 - .065 * age)
-        page = _folder_leaf(x, end, y, front + 4, flex / (1. + age))
-        if fade < 1.:
-            p.setOpacity(fade)  # Fade the paper itself as well as its rim.
-        p.setPen(QPen(_tint(edge, .63 - age * .064), .85))
-        p.drawPath(page)
-        if fade < 1.:
-            p.setOpacity(1.)
-
-
-def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
-    """Draw the shared station track under the individual native click targets."""
-    width, top = bar.width(), view.cabinet_top()
-    l, r, front = 7.5, width - 7.5, top + 14.
-    if r <= l or view.stations is None or view.stations.face is None:
-        return
-    root_font, label_font, stops, tally = view.stations.face
-    paper = QColor(palette['lighter_background'])
-    p.save()
-    # Geometry, not a clock: reversing a row retraces its bend. In reduced
-    # motion depth is integral, so the face never flexes between sheets.
-    phase = view.stack_depth % 1.
-    flex = (4. * phase * (1. - phase)) ** 2
-    _back_pages(p, l, r, front, view.stack_depth, flex, paper.darker(108), foreground)
-    cover = _folder_leaf(l, r, front, view.boundary() - 3, flex)
-    p.strokePath(cover, QPen(_tint(QColor(palette['background']).darker(135), .50), 2.25))
-    p.setBrush(paper)
-    p.setPen(QPen(_tint(foreground, .40), .9))
-    p.drawPath(cover)
-
-    inset = stops[0].x
-    left, right = inset + 4.5, max(inset + 4.5, width - inset)
-    y = top + view.stations.track_y
-    label_top = top + view.stations.label_top
-    label_height = view.stations.label_height
-    p.setPen(QPen(_tint(foreground, .44), 1.))
-    p.drawLine(QPointF(left - 3, y), QPointF(right, y))
-    if not tally:
-        p.setPen(QPen(accent, 1.35))
-        p.drawLine(QPointF(left, y), QPointF(min(stops[-1].x + 4.5, right), y))
-    align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    for i, (_, label, x, w) in enumerate(stops):
-        current = i == len(stops) - 1
-        p.setFont(label_font if i else root_font)
-        p.setPen(foreground if current or not i else _tint(foreground, .84))
-        if label:
-            p.drawText(QRectF(x, label_top, w + 1, label_height), align, label)
-        p.setPen(QPen(accent, 1.2))
-        p.setBrush(accent if current else paper)
-        p.drawEllipse(QPointF(min(x + 4.5, right), y), 2.6, 2.6)
-    if tally:
-        p.setFont(label_font)
-        p.setPen(foreground)
-        p.drawText(QRectF(inset, label_top, right - inset - _DISCLOSURE_PITCH, label_height),
-                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tally)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_tint(accent, .80))
-        # Count stays exact even when only a handful of dots fit.
-        dots = min(count, 5, max(0, int((right - left - stops[0].width) // 9)))
-        for i in range(dots):
-            p.drawEllipse(QPointF(right - 1.5 - 9 * i, y), 1.35, 1.35)
-    p.restore()
 
 
 def _damage_tiles(bar, spaces, view, damage, start, stop, shift):
@@ -1101,7 +613,7 @@ def _damage_tiles(bar, spaces, view, damage, start, stop, shift):
             break
         band = view.band(members[0])
         for col, index in enumerate(members):
-            yield index, ordinal + col, _pin_cell(band, y, col, spaces.columns)
+            yield index, ordinal + col, _pin_rect(band, y, spaces, index, col, len(members))
 
 
 def _first_body_item(bar):
@@ -1128,192 +640,7 @@ def _first_body_item(bar):
         return heading[0], heading[2].top() - top
 
 
-def _smooth(t):
-    t = max(0., min(1., t))
-    return t * t * (3 - 2 * t)
-
-
-def _return_phase(rect, boundary):
-    # Progress belongs to the card straddling the divider, not to a timer.
-    return (boundary - rect.top()) / rect.height()
-
-
-def _draw_return_card(painter, bar, opt, phase):
-    t = _smooth(phase)
-    rect = opt.rect
-    center = QRectF(rect).center()
-    layout = bar._our_style._tab_layout(opt)
-    well = _rail_well(layout) if layout is not None else QRect()
-    x = QRectF(well).center().x() if well.isValid() else center.x()
-    sy = 1 - .94 * t
-    # Foreshorten the native face, number, title and icon together. Its
-    # transformed bounds stay inside the original hit, drag and damage band.
-    painter.save()
-    painter.translate(x, center.y() + (1 - sy) * min(9., rect.height() * .26))
-    painter.scale(1 - .06 * t, sy)
-    painter.translate(-x, -center.y())
-    painter.setOpacity(1 - .98 * _smooth((phase - .14) / .62))
-    bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
-    painter.restore()
-
-
-@lru_cache(maxsize=12)
-def _thread_track(dx):
-    # Start on the actual tab spine (which moves when favicons are hidden).
-    # Finish vertically inside the inlet, directly under the Spaces station.
-    path = QPainterPath(QPointF(dx, 10))
-    path.cubicTo(dx, 4, 0, 1, 0, -5)
-    path.lineTo(0, -15)
-    return path
-
-
-_LIP_STEPS = 64  # About an eighth of a logical pixel per step at the crest.
-
-
-@lru_cache(maxsize=2 * (_LIP_STEPS + 1))
-def _lip_paths(width, port, pose):
-    """Flat when shut; two curved lips part only where a row enters the rail."""
-    l, r = 7.5, width - 7.5
-    corner = min(5., (r - l) / 8)
-    t = pose / _LIP_STEPS
-    # Tension spreads sideways from the spine as the paper lifts; the
-    # rest of the edge stays on its sill, right down to the last frame.
-    a = max(l + corner, port - (12. + 7. * t))
-    b = min(r - corner, port + (19. + 13. * t))
-    reach = min(1., (port - a) / 12, (b - port) / 18)
-    sill = -.5
-
-    def leaf(y, half_width):
-        left = port - half_width * reach
-        right = port + half_width * reach
-        path = QPainterPath(QPointF(a, sill))
-        path.cubicTo(a + (left - a) * .57, sill, left - (left - a) * .38, y, left, y)
-        path.lineTo(right, y)
-        path.cubicTo(right + (b - right) * .38, y, b - (b - right) * .57, sill, b, sill)
-        return path
-
-    front = leaf(sill - 7.9 * reach * t, 1.3 * t)
-    back = pocket = None
-    if pose:
-        back = leaf(sill + 2. * reach * t, 3. + 2. * t)
-        pocket = QPainterPath(front)
-        pocket.connectPath(back.toReversed())
-        pocket.closeSubpath()
-    rim = QPainterPath(QPointF(l, sill - corner))
-    rim.quadTo(l, sill, l + corner, sill)
-    rim.connectPath(front)
-    rim.lineTo(r - corner, sill)
-    rim.quadTo(r, sill, r, sill - corner)
-    face = QPainterPath(rim)
-    face.lineTo(r, -9)
-    face.lineTo(l, -9)
-    face.closeSubpath()
-    opening = QPainterPath(rim)
-    opening.lineTo(r, 24)
-    opening.lineTo(l, 24)
-    opening.closeSubpath()
-    return rim, face, opening, pocket, back
-
-
-@lru_cache(maxsize=8)
-def _inlet_ink(background, foreground, accent, port):
-    shadow = QLinearGradient(0, -6, 0, 4.5)
-    shade = QColor(background).darker(145)
-    shadow.setColorAt(0, _tint(shade, .46))
-    shadow.setColorAt(.62, _tint(shade, .18))
-    shadow.setColorAt(1, _tint(shade, 0))
-    glint = QLinearGradient(port - 14, 0, port + 14, 0)
-    edge = _tint(QColor(foreground), .33)
-    light = QColor(accent)
-    glint.setColorAt(0, _tint(light, 0))
-    glint.setColorAt(.5, _tint(light, .76))
-    glint.setColorAt(1, _tint(light, 0))
-    lining = QLinearGradient(0, -8, 0, 4.5)
-    lining.setColorAt(0, shade)
-    lining.setColorAt(1, QColor(background))
-    return shadow, QPen(glint, 1.), lining, QPen(_tint(QColor(accent), .50), .9), QPen(edge, 1.)
-
-
-def _draw_return(painter, bar, spaces, view, accent, animated):
-    width = bar.width()
-    stations = view.stations
-    if width <= 15 or stations is None or not stations.face:
-        return
-    boundary = view.boundary()
-    x, phase, height = 0., 0., 0
-    if animated and not getattr(spaces, 'focus_root', None):
-        indices = spaces.visible_indices
-        first = bisect_left(indices, spaces.pin_total)
-        stop = len(indices)
-        if stop and indices[-1] >= bar.count():
-            stop = bisect_left(indices, bar.count(), first)
-        n = bisect_left(indices, boundary + view.body_shift(), first, stop,
-                        key=lambda i: view.band(i).bottom())
-        if n < stop:
-            index = indices[n]
-            rect = _rail_row(bar, index)
-            if rect.top() < boundary <= rect.bottom():
-                node = _rail_node_at(bar, index)
-                if node is not None:
-                    x, phase, height = node.x(), _return_phase(rect, boundary), rect.height()
-    # Anchor the receiver to the fixed origin dot, not the scrolled row. Its
-    # sides still fit when the rail retracts or the text gives way to dots.
-    inset = 7.5 + min(5., (width - 15) / 8)
-    port = max(inset, min(stations.face[2][0].x + 4.5, width - inset))
-    # Geometry owns the folded card and backing. Only the mouth settles shut
-    # at rest, even if that same card is still halfway through the seam.
-    progress = view.stack_depth % 1 if animated else 0.
-    lift = _smooth((progress - .02) / .47) * _smooth((1. - progress) / .40)
-    pose = round(_LIP_STEPS * view.inlet_activity * lift)
-    rim, face, opening, pocket, back = _lip_paths(width, port, pose)
-    paper = MainWindow._zen_theme_palette
-    shadow, rim_pen, lining, back_pen, shut_pen = _inlet_ink(
-        paper['background'], paper['foreground'], paper['accent'], port)
-    painter.save()
-    painter.translate(0, boundary)
-    painter.fillPath(face, QColor(paper['lighter_background']))
-    painter.save()
-    painter.setClipPath(opening, Qt.ClipOperation.IntersectClip)
-    painter.fillRect(QRectF(7.5, -9, width - 15, 9), QColor(paper['background']))
-    painter.fillRect(QRectF(7.5, -9, width - 15, 13.5), shadow)
-    if pocket is not None:
-        painter.fillPath(pocket, lining)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(back_pen)
-        painter.drawPath(back)
-    if 0 < phase < 1:
-        u = max(0., min(1., (phase - .24) / .76))
-        painter.translate(port, 0)
-        turn = _smooth(u * 4)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        if turn < 1:
-            ink = _smooth(phase / .32) * (1 - turn)
-            center = QPointF(x - port, (.5 - phase) * height + min(9., height * .26) * .94 * _smooth(phase))
-            painter.setPen(QPen(_tint(accent, ink), 1.35))
-            painter.drawEllipse(center, 8 - 4 * _smooth(phase / .38), 7 - 6 * _smooth(phase / .38))
-        if u:
-            # The same opening that reveals the card masks the travelling thread.
-            track = _thread_track(x - port)
-            tail = u - (.09 + .18 * turn)
-            start = track.pointAtPercent(tail) if tail >= 0 else QPointF(x - port, 10 - 24 * tail)
-            thread = QPainterPath(start)
-            thread.quadTo(track.pointAtPercent(max(0., (tail + u) / 2)), track.pointAtPercent(u))
-            painter.setPen(QPen(_tint(accent, min(1., turn * 1.4)), 1.65,
-                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            painter.drawPath(thread)
-    painter.restore()
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(shut_pen)
-    painter.drawPath(rim)
-    if pose:
-        # A grazing highlight follows the curled edge, not the whole track.
-        painter.setOpacity(pose / _LIP_STEPS)
-        painter.setPen(rim_pen)
-        painter.drawPath(rim)
-    painter.restore()
-
-
-def _paint_regular(painter, bar, spaces, view, region, hover_tab, animated):
+def _paint_regular(painter, bar, spaces, view, region, hover_tab):
     indices = spaces.visible_indices
     damage = region.boundingRect()
     shift = view.body_shift()
@@ -1338,12 +665,12 @@ def _paint_regular(painter, bar, spaces, view, region, hover_tab, animated):
         key = 'colors.tabs.' + ('selected.' if i == bar.currentIndex() else '')
         key += 'odd' if (i + 1) % 2 else 'even'
         opt.palette.setColor(QPalette.ColorRole.Window, runtime_config.cache[key + '.bg'])
-        opt.palette.setColor(QPalette.ColorRole.WindowText, runtime_config.cache[key + '.fg'])
+        ink = runtime_config.cache[key + '.fg']
+        if MainWindow._zen_theme_palette['mode'] == 'dark':
+            ink = ink.lighter(120)
+        opt.palette.setColor(QPalette.ColorRole.WindowText, ink)
         opt.palette.setColor(QPalette.ColorRole.Base, bar.tab_indicator_color(i))
-        if animated and rect.top() < view.boundary() <= rect.bottom():
-            _draw_return_card(painter, bar, opt, _return_phase(rect, view.boundary()))
-        else:
-            bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
+        bar._our_style.drawControl(QStyle.ControlElement.CE_TabBarTab, opt, painter, bar)
 
 
 def _paint_tabs(bar, event):
@@ -1358,26 +685,20 @@ def _paint_tabs(bar, event):
     fixed = region.intersected(QRect(0, 0, bar.width(), boundary))
     palette = MainWindow._zen_theme_palette
     accent, foreground = QColor(palette['accent']), QColor(palette['foreground'])
+    if palette['mode'] == 'dark':
+        foreground = foreground.lighter(132)
     painter = QPainter(bar)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     hover_tab = getattr(getattr(bar, '_zen_tab_peek', None), 'hover_tab', None)
     cabinet_visible = bool(spaces.names and 0 <= spaces.last < bar.count())
-    animated = cabinet_visible and view._drawn > 0 and view._preference and view._preference.enabled
     if cabinet_visible:
         top = view.cabinet_top()
         if not body.isEmpty():
-            last = _body_band(view, spaces.last)
-            end = (last.bottom() + 1 if getattr(spaces, 'shelf_has_pins', spaces.pin_total) else
-                   last.top() + _shelf_padding(bar, spaces.last)[0])
+            end = view._tail + len(spaces.after) * _FOLDER_HEADER - view.body_shift()
             if end > boundary:
-                # Only the header changes identity; keep the original folder
-                # tray and its rounded foot underneath the scrollable tiles.
                 painter.save()
                 painter.setClipRegion(body)
-                painter.setPen(QPen(_tint(accent, .49)))
-                painter.setBrush(QColor(palette['lighter_background']))
-                painter.drawRoundedRect(QRectF(7.5, boundary - 8, max(0, bar.width() - 15),
-                                               max(0, end - boundary - .5)), 7, 7)
+                _cards.paint(painter, bar, body, spaces, view, _folder_lines)
                 painter.restore()
             focus = getattr(spaces, 'focus_root', None)
             if focus and not spaces.counts[focus] and len(spaces.heading_slots) == 1:
@@ -1388,29 +709,64 @@ def _paint_tabs(bar, event):
                                      painter.fontMetrics().elidedText('No pins in this folder',
                                                                       Qt.TextElideMode.ElideRight, hint.width()))
         header = QRect(0, top, bar.width(), boundary - top)
-        if fixed.intersects(header):
+        if fixed.intersects(header) and view.stations is not None:
             painter.save()
             painter.setClipRect(header)
-            _draw_switchyard(painter, bar, view, len(spaces.names), palette, accent, foreground)
+            view.stations.paint(painter)
             painter.restore()
     if not body.isEmpty():
         painter.setClipRegion(body)
         if not getattr(spaces, 'focus_root', None):
-            _paint_regular(painter, bar, spaces, view, body, hover_tab, animated)
-        if spaces.names:
-            small_font = QFont(bar.font())
-            small_font.setPixelSize(11)
-            _paint_folders(painter, bar, body, spaces, accent, foreground, small_font)
+            _paint_regular(painter, bar, spaces, view, body, hover_tab)
         _paint_tiles(painter, bar, spaces, view, body, hover_tab, accent, foreground,
                      spaces.loose_rows, len(spaces.paint_rows), view.body_shift())
     if not fixed.isEmpty():
         painter.setClipRegion(fixed)
         _paint_tiles(painter, bar, spaces, view, fixed, hover_tab, accent, foreground,
                      *view.loose_range(), view.loose_shift())
-    if cabinet_visible and region.intersects(QRect(0, view.fold_top(), bar.width(), boundary + 24 - view.fold_top())):
-        painter.setClipRegion(region)
-        _draw_return(painter, bar, spaces, view, accent, animated)
     painter.end()
+
+
+def _draw_filed_pin(painter, row, bar, index, number, icon, pane, marked, accent, foreground, selected, hovered):
+    painter.save()
+    _draw_tab_face(painter, QRectF(row).adjusted(.5, .5, -.5, -.5), accent, selected, hovered)
+    cy = row.center().y()
+    if selected:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(accent)
+        painter.drawRoundedRect(QRectF(row.left() - 8.5, cy - 10, 3, 20), 1.5, 1.5)
+
+    compact = bar.width() < 232
+    pad = 6 if compact else 8
+    x = row.left() + pad
+    if icon is not None:
+        icon.paint(painter, QRect(x, cy - 8, 17, 17))
+        x += 22 if compact else 25
+    painter.setPen(_tint(foreground, .93 if selected else .71))
+    align = int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+    painter.drawText(row.adjusted(0, 0, -pad - 2, 0), align, number)
+    edge = row.right() - pad - 8 - painter.fontMetrics().horizontalAdvance(number)
+    if marked:
+        _draw_filing_mark(painter, edge - 13, cy - 6, accent)
+        edge -= 18
+    if pane is not None:
+        painter.save()
+        painter.translate(edge - 14, cy - 5)
+        painter.fillPath(_pin_window(pane), accent)
+        painter.restore()
+        edge -= 19
+    if edge > x:
+        font = bar.font()
+        font.setPixelSize(12 if compact else 13)
+        font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(foreground if selected else _tint(foreground, .91))
+        # Use qutebrowser's formatted title (including audio), without Qt mnemonic escapes.
+        title = bar.tabText(index).replace('&&', '&') or bar.page_title(index) or 'Untitled tab'
+        title = painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, edge - x)
+        painter.drawText(QRect(x, row.top(), edge - x, row.height()),
+                         int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), title)
+    painter.restore()
 
 
 def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foreground, start, stop, shift):
@@ -1432,8 +788,8 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
     painter.setFont(number_font)
     for index, ordinal_index, row in _damage_tiles(bar, spaces, view, region.boundingRect(), start, stop, shift):
         previous = target is not None and tabs.widget(index) is target and index != current
-        # The backtrack notch projects just past the tile's right edge.
-        if not region.intersects(row.adjusted(0, 0, 3, 0) if previous else row):
+        # Include the selection bar on the branch and the backtrack notch.
+        if not region.intersects(row.adjusted(-10, 0, 3, 0)):
             continue
         if index >= bar.count() or not bar.isTabVisible(index) or not bar._tab_pinned(index):
             continue  # A native move/removal can precede the queued layout refresh.
@@ -1444,29 +800,32 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
             painter.setOpacity(.38)
         selected = index == current
         hovered = hover_tab is not None and tab is hover_tab
-        face = QRectF(row)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(_tint(accent if selected or hovered else foreground,
-                               .23 if selected else .15 if hovered else .085))
-        painter.drawRoundedRect(face, 10, 10)
-
+        name = spaces.members.get(tab)
         pair = splits.by_tab.get(tab) if splits is not None else None
         marked = batch is not None and batch.is_marked(tab)
         icon = _tab_logo(tab, bar.tabIcon(index)) if icons else None
-        if pair is not None:
-            _draw_split_pin(painter, row, icon, tab is pair.tabs[0], marked, accent)
+        number = f'{ordinal_index:02}'
+        if name is not None:
+            pane = tab is pair.tabs[0] if pair is not None else None
+            _draw_filed_pin(painter, row, bar, index, number, icon, pane, marked, _cards.accent(name),
+                            foreground, selected, hovered)
         else:
-            if icon is not None:
-                side = min(20, row.width() - 6)
-                logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
-                icon.paint(painter, logo)
-            if marked:
-                _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
-        painter.setPen(accent if selected or hovered else _tint(foreground, .84))
-        painter.drawText(row.adjusted(1, 0, -1, -4),
-                         int(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter), f'{ordinal_index:02}')
-        if selected:
-            painter.fillRect(QRectF(face.center().x() - 4, row.bottom() - 2, 8, 1.5), accent)
+            face = QRectF(row).adjusted(.5, .5, -.5, -.5)
+            painter.setPen(QPen(_tint(accent if selected else foreground, .45 if selected else .09)))
+            painter.setBrush(_tint(accent if selected or hovered else foreground,
+                                   .23 if selected else .15 if hovered else .075))
+            painter.drawRoundedRect(face, 10, 10)
+            if pair is not None:
+                _draw_split_pin(painter, row, icon, tab is pair.tabs[0], marked, accent)
+            else:
+                if icon is not None:
+                    side = min(20, row.width() - 6)
+                    icon.paint(painter, QRect(row.left() + (row.width() - side) // 2, row.top() + 7, side, side))
+                if marked:
+                    _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
+            painter.setPen(accent if selected or hovered else _tint(foreground, .76))
+            painter.drawText(row.adjusted(1, 0, -1, -4),
+                             int(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter), number)
         if previous:
             _draw_backtrack_notch(painter, row, accent)
         if dimmed:
@@ -1491,8 +850,15 @@ def _set_rail_icon(tabs, index, icon):
     _set_rail_icon._rounded_original(tabs, index, icon)
     bar = tabs.tab_bar()
     if bar.vertical and 0 <= index < bar.count():
-        bar.update(_rail_row(bar, index))
         view = _viewport(bar)
+        spaces = getattr(bar, '_zen_spaces', None)
+        if view and index in spaces.folded_rows:
+            name = spaces.members.get(tabs.widget(index))
+            owner = spaces.visible_owner.get(name)
+            if owner in spaces.heading_slots:
+                bar.update(0, view._heading_top(owner) - view._drawn, bar.width(), _FOLDER_HEADER)
+        else:
+            bar.update(_rail_row(bar, index))
         if view and view._direction and index == bar.currentIndex():
             view._sync_compass(force=True)
         if (peek := getattr(bar, '_zen_tab_peek', None)) is not None:
@@ -1931,11 +1297,17 @@ class _RailDropGuide(QWidget):
         row = spaces.grid.get(index)
         if not row or fixed != (row[0] < spaces.loose_total) or row[-1] >= bar.count():
             return None
-        # At most three cells. The row includes the narrow gutters so a peek
-        # stays open while crossing from its heading to its first tile.
+        # Filed pins reorder vertically. Keep the gutters live during spring-open.
         cell = _rail_row(bar, row[0])
-        if cell.isEmpty() or not cell.top() - 2 <= pos.y() < cell.top() - 2 + _PIN_PITCH:
+        pitch = _PIN_PITCH if fixed else _FILED_PITCH
+        if cell.isEmpty() or not cell.top() - 2 <= pos.y() < cell.top() - 2 + pitch:
             return None
+        if not fixed:
+            neighbor = self._tabs.widget(index)
+            after = pos.y() > cell.center().y()
+            y = cell.bottom() + 2 if after else cell.top() - 2
+            marker = QRect(cell.left(), y - 3, cell.width(), 7)
+            return _PinDrop(spaces.name_of(neighbor), neighbor, after, 'row', marker.intersected(clip))
         for index in row:
             cell = _rail_row(bar, index)
             if pos.x() <= cell.right() + _PIN_GAP // 2:
@@ -1943,9 +1315,6 @@ class _RailDropGuide(QWidget):
         neighbor = self._tabs.widget(index)
         after = pos.x() > cell.center().x()
         name = spaces.name_of(neighbor)
-        if after and index == row[-1] and len(row) < spaces.columns:
-            slot = _pin_cell(bar.rect(), cell.y(), len(row), spaces.columns)
-            return _PinDrop(name, neighbor, True, 'cell', slot.intersected(clip))
         x = cell.right() + 2 if after else cell.left() - 2
         return _PinDrop(name, neighbor, after, 'edge', QRect(x - 3, cell.center().y() - 9, 7, 19).intersected(clip))
 
@@ -2066,16 +1435,13 @@ class _RailDropGuide(QWidget):
         self.raise_()
 
     def paintEvent(self, _event):
-        accent = QColor(MainWindow._zen_theme_palette['green' if self._pin_mark == 'cell' else 'accent'])
+        accent = QColor(MainWindow._zen_theme_palette['accent'])
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(accent, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        if self._pin_mark in ('folder', 'cell', 'dwell'):
+        if self._pin_mark in ('folder', 'dwell'):
             box = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
-            ink = QPen(_tint(accent, .85), 1.25)
-            if self._pin_mark == 'cell':
-                ink.setStyle(Qt.PenStyle.DashLine)
-            painter.setPen(ink)
+            painter.setPen(QPen(_tint(accent, .85), 1.25))
             painter.setBrush(_tint(accent, .10))
             painter.drawRoundedRect(box, 7, 7)
             if self._pin_mark == 'dwell':
@@ -2087,7 +1453,9 @@ class _RailDropGuide(QWidget):
                 painter.drawLine(QPointF(x, y), QPointF(x + (box.right() - x - 8) * progress, y))
             painter.end()
             return
-        if self._pinned_drag:
+        if self._pin_mark == 'row':
+            start, end = QPointF(3, 3.5), QPointF(self.width() - 3, 3.5)
+        elif self._pinned_drag:
             start, end = QPointF(3.5, 3), QPointF(3.5, self.height() - 3)
         else:
             start, end = QPointF(5, 4.5), QPointF(40, 4.5)
@@ -2545,9 +1913,11 @@ class _TabPeek(QWidget):
             rect = QRect(x, y, self.width() - self._PAD - x, height)
             p.drawText(rect, align, p.fontMetrics().elidedText(value, Qt.TextElideMode.ElideRight, rect.width()))
 
-        p.setFont(_folder_font(self._bar.font()))
+        font = self._bar.font()
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
         p.setPen(foreground)
-        _draw_folder_icon(p, self._PAD, 12, accent, foreground, True)
+        MainWindow._zen_space_icon('folder-simple-fill', accent).paint(p, QRect(self._PAD, 9, 18, 18))
         text(self._label, self._PAD + 23, 6, 24)
         p.setPen(QPen(_tint(accent, .25)))
         p.drawLine(self._PAD, 33, self.width() - self._PAD, 33)
@@ -2751,11 +2121,12 @@ def _install(window):
     preference = MainWindow._zen_desktop_animations()
     view = MainWindow._zen_rail_viewport_install(sidebar_bar, preference)
     _install_tab_style(sidebar_bar)
-    view.stations = _StationControls(view)
+    view.stations = MainWindow._zen_rail_sections(view)
     tabs.setStyleSheet('')
     # Ask Qt to send the events that keep its per-tab hover state current.
     sidebar_bar.setAttribute(Qt.WidgetAttribute.WA_Hover)
     sidebar_bar.refresh()
+    view.refresh_layout()
     previous_mark = getattr(sidebar_bar, '_zen_backtrack_mark', None)
     if previous_mark is not None:
         previous_mark.dispose()

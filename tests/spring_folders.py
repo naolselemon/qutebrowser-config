@@ -84,7 +84,10 @@ def exercise():
         def slot(tab, *, after):
             rect = row(tab)
             assert not rect.isEmpty(), 'Drop neighbor not visible'
-            return QPoint(rect.left() + rect.width() * (3 if after else 1) // 4, rect.center().y())
+            quarter = 3 if after else 1
+            if spaces.name_of(tab) is not None:
+                return QPoint(rect.center().x(), rect.top() + rect.height() * quarter // 4)
+            return QPoint(rect.left() + rect.width() * quarter // 4, rect.center().y())
 
         def drop(tab, pt):
             press(tab)
@@ -146,6 +149,19 @@ def exercise():
             until(lambda: all(not row(t).isEmpty() for t in maps), 'Dwell did not reveal child pins')
             unchanged()
 
+        # Appending uses the trailing edge, never a phantom column.
+        last_cell = row(tail)
+        target = slot(tail, after=True)
+        strip = last_cell.adjusted(last_cell.width(), 10, 6, -10)
+        untouched = bar.grab(strip).toImage()
+        press(single)
+        move(target)
+        until(lambda: bar.grab(strip).toImage() != untouched, 'Trailing drop guide was not painted')
+        release(target)
+        assert tabs.indexOf(single) == tabs.indexOf(tail) + 1
+        run('space-undo')
+        unchanged()
+
         # A short hover, even followed by release on the heading, cannot file.
         press(single)
         move(heading(parent))
@@ -196,7 +212,7 @@ def exercise():
         assert not ordinary.data.pinned and spaces.name_of(ordinary) is None
         no_undo()
 
-        # Drop a represented pair into the leading half of the SECOND pin.
+        # Drop a represented pair into the upper half of the SECOND pin.
         # Appending, prepending, or moving only the painted half would all fail.
         representative, = [tab for tab in pair if not row(tab).isEmpty()]
         press(representative)
@@ -249,8 +265,8 @@ def exercise():
         assert not record(empty).get('collapsed') and not row(single).isEmpty()
         assert [t for t in browser.widgets() if t is not single] == [t for t in expected if t is not single]
 
-        # The trailing half of the first tile inserts after it, not before it
-        # or at the folder's end. Check the entire native order, not just tiles.
+        # The lower half of the first row inserts after it, not before it
+        # or at the folder's end. Check the entire native order, not just rows.
         press(single)
         dst = slot(first, after=True)
         move(dst)
@@ -273,18 +289,14 @@ def exercise():
             assert list(browser.widgets()) == expected and snapshot() == committed
             assert not ordinary.data.pinned and spaces.name_of(ordinary) is None
 
-        # Append into unused grid space. The painted outline belongs to the
-        # next vacant cell, not to the existing neighbor or the drag cursor.
-        last_cell = row(second)
-        pitch = row(single).left() - row(first).left()
-        assert pitch > 0 and last_cell.top() > row(first).bottom()
-        blank_cell = last_cell.translated(pitch, 0)
-        strip = blank_cell.adjusted(0, 8, 4 - blank_cell.width(), -8)
-        untouched = bar.grab(strip).toImage()
+        # A folder has no vacant columns: the last row's lower half appends.
+        dst = slot(second, after=True)
         press(direct)
-        move(blank_cell.center())
-        until(lambda: bar.grab(strip).toImage() != untouched, 'Empty-slot outline was not painted')
-        release(blank_cell.center())
+        move(dst)
+        guide = bar._zen_rail_drop_guide
+        until(guide.isVisible, 'No row drop guide')
+        assert guide.width() > guide.height() and guide.geometry().center().y() > dst.y()
+        release(dst)
         assert spaces.name_of(direct) == child and tabs.indexOf(direct) == tabs.indexOf(second) + 1
         tabs.currentChanged.disconnect(selection_changed)
         assert not changes and tabs.currentWidget() is selected
