@@ -17,8 +17,6 @@ c.aliases.pop('@go', None)
 # Zen-inspired layout: 186px sidebar, compact mode by default.
 # Only browser chrome is translucent; pages and the centered command stay opaque.
 # Press comma, then z for 180ms fades; :config-source reloads these settings.
-# Website overlays are scoped; sessions and permissions remain unchanged.
-# Native UI font; website reading typography is scoped separately in website.css.
 c.fonts.default_family = ['Adwaita Sans', 'sans-serif']
 c.fonts.default_size = '11pt'
 c.fonts.prompts = 'default_size default_family'
