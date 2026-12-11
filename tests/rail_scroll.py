@@ -144,6 +144,16 @@ def exercise():
         assert [name for name, _ in stations()] == ['Spaces', '02']
         changes = []
         tabs.currentChanged.connect(changes.append)
+        # Hit the trailing chevron through the actual window, not button.click().
+        # Loose pins stay fixed and the ordinary rows fill the released space.
+        disclosure = next(b for b in bar.findChildren(QToolButton) if b.accessibleName() == 'Collapse Spaces')
+        click(disclosure.geometry().center())
+        assert disclosure.isChecked() and disclosure.accessibleName() == 'Expand Spaces'
+        assert mark(loose) == pin and mark(filed) is None and label('Filed') is None
+        assert root_title() == title and mark(first).y() < row.y() and not changes
+        QTest.keyClick(disclosure, Qt.Key.Key_Space)
+        assert not disclosure.isChecked() and disclosure.accessibleName() == 'Collapse Spaces'
+        assert marks(loose, filed, first) == [pin, tile, row] and label('Filed') == heading and not changes
 
         # Compare actual thumb pixels with the resting gutter at the same
         # scroll offset. Never infer appearance from the scrollbar's value.

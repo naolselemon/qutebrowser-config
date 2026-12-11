@@ -306,6 +306,11 @@ def _shelf_padding(bar, index):
     # Folder headers borrow native row padding, never tab indexes.
     first_folder = next(iter(spaces.before), -1)
     top = _LOOSE_TOP if index == spaces.first and spaces.loose_total else 0
+    if getattr(spaces, 'section_collapsed', False):
+        # The closed cabinet needs only its title, after the last loose pin
+        # or above the first native band when there are no loose tiles.
+        header = _SPACES_HEADER if index == spaces.last else 0
+        return (top, header) if spaces.shelf_has_pins else (header, 0)
     if index == first_folder:
         top += _SPACES_HEADER
     top += _FOLDER_HEADER * len(spaces.before.get(index, ()))
@@ -734,6 +739,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
 
 
 _Stop = namedtuple('_Stop', 'path label x width')
+_DISCLOSURE_PITCH = 14  # Space between station labels and the trailing fold chevron.
 
 
 def _station_layout(width, count, path, font, headings, focus):
@@ -746,7 +752,7 @@ def _station_layout(width, count, path, font, headings, focus):
     root_fm, fm = QFontMetrics(root_font), QFontMetrics(label_font)
     # Spend surplus width on the paper margins, not the compact leaf's text.
     left = min(22, max(14, (width - 88) // 2))
-    right = width - left
+    right = width - left - _DISCLOSURE_PITCH
     span = max(0, right - left)
     root = '‹ Spaces' if focus else 'Spaces'
     root_width = root_fm.horizontalAdvance(root) + 1
@@ -847,6 +853,26 @@ class _StationButton(QToolButton):
             p.end()
 
 
+class _SectionDisclosure(_StationButton):
+    def _activate(self):
+        self.stations.view.bar._zen_spaces.toggle_section()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(MainWindow._zen_theme_palette['accent']), 1.6,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.translate(self.width() - 8., self.height() / 2.)
+        if self.isChecked():
+            p.rotate(-90)  # Closed points into the section; open points down.
+        tip = QPainterPath(QPointF(-3.5, -1.5))
+        tip.lineTo(0, 2.)
+        tip.lineTo(3.5, -1.5)
+        p.drawPath(tip)
+        p.end()
+
+
 class _StationControls:
     """Pool just the visible stops. Re-layout on route/geometry changes, not animation frames."""
 
@@ -858,6 +884,9 @@ class _StationControls:
         self.view = view
         self.buttons = []
         self.pressed = self.face = self._key = None
+        self.disclosure = _SectionDisclosure(self)
+        self.disclosure.setCheckable(True)
+        self.disclosure.hide()
         self.place()
 
     def cancel_press(self):
@@ -873,7 +902,8 @@ class _StationControls:
         route = view.route
         if focus and route != focus and not route.startswith(focus + '/'):
             route = focus
-        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus) if shown else None
+        collapsed = getattr(spaces, 'section_collapsed', False)
+        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus, collapsed) if shown else None
         if key == self._key:
             return
         self._key = key
@@ -882,8 +912,19 @@ class _StationControls:
         if key is not None:
             self.face = _station_layout(*key[:4], spaces.heading_info, focus)
             stops = self.face[2]
+            _, font, _, tally = self.face
+            right = bar.width() - stops[0].x + 3
+            width = _DISCLOSURE_PITCH + 6 + (QFontMetrics(font).horizontalAdvance(tally) + 3 if tally else 0)
+            self.disclosure.setGeometry(right - width, view.cabinet_top() + self.label_top - 3,
+                                        width, self.label_height + 6)
+            self.disclosure.setChecked(collapsed)
+            action = 'Expand Spaces' if collapsed else 'Collapse Spaces'
+            self.disclosure.setAccessibleName(action)
+            self.disclosure.setToolTip(action + ' (:space-toggle)')
+            self.disclosure.show()
         else:
             self.face = None
+            self.disclosure.hide()
         for i, stop in enumerate(stops):
             if i == len(self.buttons):
                 self.buttons.append(_StationButton(self))
@@ -905,6 +946,8 @@ class _StationControls:
 
     def dispose(self):
         self.cancel_press()
+        self.disclosure.hide()
+        self.disclosure.deleteLater()
         for button in self.buttons:
             button.hide()
             button.deleteLater()
@@ -1001,7 +1044,7 @@ def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
     if tally:
         p.setFont(label_font)
         p.setPen(foreground)
-        p.drawText(QRectF(inset, label_top, right - inset, label_height),
+        p.drawText(QRectF(inset, label_top, right - inset - _DISCLOSURE_PITCH, label_height),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tally)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_tint(accent, .80))

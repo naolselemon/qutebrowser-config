@@ -518,6 +518,9 @@ class _RailViewport(QObject):
                     return
                 fallback = spaces.members[item]
             item, gap = fallback, max(0, gap)
+        if item and getattr(spaces, 'section_collapsed', False):
+            self._jump(0)  # A vanished folder's nearest visible ancestor is the fixed title.
+            return
         path = item
         while path and path not in spaces.visible_owner:
             path = path.rpartition('/')[0]
@@ -563,7 +566,11 @@ class _RailViewport(QObject):
         old_boundary, old_limit = self._boundary, self._limit
         old_band, old_page = self._active_band, self._active_page
         folders = bool(spaces.names)
-        if spaces.before:
+        section_closed = getattr(spaces, 'section_collapsed', False)
+        if section_closed:
+            host = self.band(spaces.last)
+            cabinet = host.bottom() + 1 - _SPACES_HEADER if spaces.shelf_has_pins else host.top()
+        elif spaces.before:
             cabinet = self.band(spaces.header_anchors[0]).top()
         elif spaces.after and spaces.last >= 0:
             cabinet = (self.band(spaces.last).bottom() + 1 - _SHELF_TAIL
@@ -595,6 +602,8 @@ class _RailViewport(QObject):
         self._index_strips(spaces)
         if not folders:
             self._tail = fixed
+        elif section_closed:
+            self._tail = cabinet + _SPACES_HEADER
         elif getattr(spaces, 'shelf_has_pins', spaces.pin_total):
             self._tail = self.heading_strip_top(None, self.band(spaces.last))
         else:
@@ -673,6 +682,8 @@ class _RailViewport(QObject):
                                   key=lambda entry: entry[0][0])
                 self._active_page = row // self._capacity * self._capacity
         elif index in spaces.folded_rows:
+            if getattr(spaces, 'section_collapsed', False):
+                return  # Only the cabinet is displayed; no folder heading to reveal.
             self._active_folder = spaces.visible_owner[spaces.members[spaces.tabs.widget(index)]]
             top = self._heading_top(self._active_folder)
             self._active_band = top, top + _FOLDER_HEADER

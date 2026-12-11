@@ -173,6 +173,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | <kbd>,</kbd> <kbd>f</kbd> <kbd>u</kbd> · `:space-unpin` · **Unpin** | Move marked pins, including folder tabs, to the start of the ordinary tabs. Nothing closes. |
 | **Clear** · `:space-clear` | Remove this window’s marks without filing. |
 | `:space-undo` | Undo this window’s last batch, pin drop, or folder edit. One undo restores the whole batch’s positions and pin states. |
+| Click the Spaces chevron · `:space-toggle` | Hide or show the whole folder tree. Loose pins and unpinned tabs stay visible; each folder remembers its fold. |
 | Click a folder heading · `:space-toggle Work` | Fold or expand the folder without switching pages. |
 | `:space-list` | List folder paths and pin counts, including subfolders. |
 | `:space-remove` | Move this tab or pair back to the loose pins. It stays pinned. |
