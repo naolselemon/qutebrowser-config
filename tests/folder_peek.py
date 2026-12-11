@@ -164,6 +164,9 @@ def exercise():
         assert not peek.isVisible(), 'Wheel kept the preview'
         unchanged()
         assert spaces.snapshot(order) == saved
+        until(lambda: not bar._zen_rail_viewport._motion.isActive() and
+              not bar._zen_rail_viewport._release.isActive(), 'Short rail did not settle')
+        assert not peek.isVisible(), 'The parked pointer reopened a preview during rebound'
 
         hover('Inbox')
         assert [text for text, _ in rail_text(peek)] == ['Inbox', 'No tabs yet']

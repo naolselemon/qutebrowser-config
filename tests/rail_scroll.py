@@ -73,6 +73,12 @@ def exercise():
 
         def marks(*items):
             image = frame()
+            # Look for the actual tab, not its duplicate favicon in the return button.
+            if (cue := compass()) is not None:
+                p = QPainter(image)
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                p.fillRect(cue.geometry(), Qt.GlobalColor.transparent)
+                p.end()
             data = image.constBits().asstring(image.sizeInBytes())
             points = []
             for tab in items:
@@ -170,14 +176,14 @@ def exercise():
         QTest.mouseRelease(window.windowHandle(), left, pos=bar.mapTo(window, start))
         assert mark(first) == row and not changes and list(browser.widgets()) == pages
         wheel(start, pixels=-11, receiver=grip)
-        assert mark(first).y() == row.y() - 11, 'Wheel over the handle lost native trackpad displacement'
+        assert row.y() - mark(first).y() >= 77, 'Wheel over the handle lost the fast sidebar swipe'
         wheel(start, pixels=11, receiver=grip)
         move(pin)
 
         # Real Qt trackpad phases over a fixed pin. Even a small displacement
         # moves the folder heading, filed pin and regular row by the same amount.
         wheel(pin, phase=Qt.ScrollPhase.ScrollBegin)
-        wheel(pin, pixels=-13, phase=Qt.ScrollPhase.ScrollUpdate)
+        wheel(pin, pixels=-3, phase=Qt.ScrollPhase.ScrollUpdate)
         wheel(pin, phase=Qt.ScrollPhase.ScrollEnd)
         until(lambda: mark(first) != row, 'Pixel scrolling did not move the body')
         QTest.qWait(250)
@@ -202,28 +208,36 @@ def exercise():
         wheel(title, angle=120 * 12)
         until(lambda: mark(first) == row, 'Upward wheel did not return to the top')
         changes.clear()
+        pitch = mark(pages[4]).y() - row.y()
+        def painted_offset():
+            # A fast notch can take the original icon completely out of view.
+            # Read a fully visible ordinary icon instead of tracking a single row.
+            probe = QPoint(row.x(), bar.height() - 30)
+            index = bar._zen_rail_index(probe)
+            assert index >= tabs.indexOf(first), 'No ordinary tab at probe'
+            return row.y() + (index - tabs.indexOf(first)) * pitch - mark(tabs.widget(index)).y()
+        origin = painted_offset()
         wheel(title, angle=-120)
         samples = set()
         for _ in range(32):
             QTest.qWait(10)
-            samples.add(mark(first).y())
-        assert len(samples) > 1 and min(samples) < row.y(), ('Wheel notch did not animate', samples)
+            samples.add(painted_offset())
+        assert len(samples) > 1 and max(samples) > origin, ('Wheel notch did not animate', samples)
         assert mark(loose) == pin and root_title() == title and not changes
 
         # Reverse an in-flight burst before Qt can paint the queued notches.
         # The first changed frame must move with the new input, in either direction.
-        marker = pages[5]
         for sign in (1, -1):
-            y = mark(marker).y()
+            y = painted_offset()
             wheel(title, angle=sign * 60)
-            until(lambda: mark(marker).y() != y, 'Initial wheel motion never started')
+            until(lambda: painted_offset() != y, 'Initial wheel motion never started')
             for _ in range(3):
                 wheel(title, angle=sign * 120)
-            turn_y = mark(marker).y()
+            turn_y = painted_offset()
             wheel(title, angle=-sign * 60)
 
             def reversed_frame():
-                distance = sign * (turn_y - mark(marker).y())
+                distance = sign * (painted_offset() - turn_y)
                 assert distance >= 0, 'Rail continued in the old direction after reversal'
                 return distance > 0
 
@@ -234,12 +248,13 @@ def exercise():
         # trackpad input. Compare ink, not internal animation state.
         resume = view.offset
         wheel(title, pixels=10000)
+        until(lambda: mark(first) == row, 'Top-edge stretch did not return to the original row')
         home = mark(first)
         seam = view.boundary()
         assert home is not None
         inlet_strip = (home.x() - 12, seam - 10, 36, 28)
         def pose(distance):
-            wheel(title, pixels=seam + distance - home.y() + view.offset)
+            grip.setValue(home.y() - seam - distance)
             return frame().copy(*inlet_strip)
 
         entering, tucked, gone = (pose(d) for d in (1, -8, -18))
@@ -264,12 +279,12 @@ def exercise():
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Reduced motion was not delivered')
         assert frame().copy(*inlet_strip) != tucked, 'Disabling motion left the thread on screen'
-        wheel(title, pixels=view.offset - resume)
-        before = mark(first)
+        grip.setValue(resume)
+        before = painted_offset()
         wheel(title, angle=120)
-        immediate = mark(first)
+        immediate = painted_offset()
         QTest.qWait(120)
-        assert immediate is not None and immediate.y() > before.y() and immediate == mark(first), 'Reduced wheel motion did not snap'
+        assert immediate < before and immediate == painted_offset(), 'Reduced wheel motion did not snap'
 
         # The compact rail must keep the grab outside its footprint and close
         # on release, without another mouse move. Run mirrored on the right.
@@ -326,13 +341,7 @@ def exercise():
         regular = [mark(tab).y() - seam for tab in (first, pages[4])]
         step = (centers[1] - centers[0]) // 4
         pin_at_home, title_at_home = mark(loose), root_title()
-        offset = 0
-
-        def travel(target):
-            nonlocal offset
-            if offset != target:
-                wheel(title, pixels=offset - target)
-                offset = target
+        travel = grip.setValue
 
         def backing():
             return frame().copy(0, top, bar.width(), 16)
@@ -468,10 +477,9 @@ def exercise():
         grip.setValue(grip.value() + 1)
         assert min(lip(frame())) < min(closed_profile), 'A scrollbar seek left the inlet shut'
         closes_in_place()
-        wheel(title, angle=8)  # A small wheel glide stays inside this same row.
+        wheel(title, angle=4)  # A small wheel glide stays inside this same row.
         until(lambda: min(lip(frame())) < min(closed_profile), 'Wheel glide left the inlet shut')
         until(lambda: lip(frame()) == closed_profile, 'Inlet stayed open after the wheel glide')
-        offset = grip.value()
         travel(0)
         subprocess.run(MOTION + ['false'], check=True)
         until(lambda: not window._zen_desktop_animations().enabled, 'Backing motion was not disabled')
@@ -493,11 +501,11 @@ def exercise():
                  (label('Later'), ('Spaces',)), (mark(first), ('Spaces',))]
         changes.clear()
         for point, expected in stops + stops[::-1]:
-            wheel(title, pixels=view.offset + seam - point.y())
+            grip.setValue(point.y() - seam)
             assert root_title() == title and path_labels() == expected, (expected, stations(), point)
         assert not changes and tabs.currentWidget() is last and mark(loose) == pin
         wheel(title, pixels=10000)
-        wheel(title, pixels=seam + 4 - mark(first).y())
+        grip.setValue(mark(first).y() - seam - 4)
         reference = mark(pages[4])
         assert reference is not None and not label('Filed')
         for command in ('space-toggle Filed', 'space-toggle Filed',
@@ -507,7 +515,7 @@ def exercise():
             assert mark(pages[4]) == reference, (command, 'moved the visible unpinned rows')
 
         wheel(title, pixels=10000)
-        wheel(title, pixels=seam + 8 - label('Filed').y())
+        grip.setValue(label('Filed').y() - seam - 8)
         parent = label('Filed')
         click(label('Child'))
         assert mark(filed) is None and label('Filed') == parent, 'A fold below moved the heading above it'
@@ -516,7 +524,7 @@ def exercise():
 
         # The first visible row is now a pin inside the nested folder. Closing
         # its ancestor should show that ancestor at the seam, not a random row.
-        wheel(title, pixels=seam + 4 - mark(filed).y())
+        grip.setValue(grip.value() + mark(filed).y() - seam - 4)
         assert mark(filed) is not None and label('Filed') is None
         run('space-toggle Filed')
         QTest.qWait(25)
@@ -605,7 +613,7 @@ def exercise():
             wheel(title, pixels=10000)
             home_tops = heading_tops()
             home_marker = mark(first)
-            wheel(title, pixels=view.boundary() - mark(filed).y())
+            grip.setValue(mark(filed).y() - view.boundary())
             trail = path_labels()
             assert trail[-1] == leaf and (width != 186 or trail == ('Spaces', parent_name, leaf)), (width, trail)
             deep = grip.value()
@@ -631,7 +639,7 @@ def exercise():
             else:
                 targets.append((labels[leaf], leaf))
             for point, name in targets:
-                wheel(title, pixels=grip.value() - deep)
+                grip.setValue(deep)
                 dest = 0 if name is None else home_tops[name] - view.boundary()
                 click(point)
                 if width == 116:
@@ -706,7 +714,7 @@ def exercise():
         top, end = tabs.widget(0), tabs.widget(tabs.count() - 1)
         spaces.restore([{'path': ['Empty', 'Inside'], 'tabs': []}], pages)
         wheel(title, pixels=10000)
-        wheel(title, pixels=view.boundary() - label('Inside').y())
+        grip.setValue(label('Inside').y() - view.boundary())
         assert path_labels() == ('Spaces', 'Empty')
         wheel(title, pixels=-1000)
         assert path_labels() == ('Spaces',), 'An empty shelf left a folder station over ordinary tabs'
@@ -724,15 +732,23 @@ def exercise():
             wheel(bar.rect().center(), angle=-120)
         assert not mark(top) and mark(end) and not changes
         cue = until(compass, 'Missing upper return button')
-        assert cue.text().startswith('↑ 01') and 'Reading list' in cue.text()
+        assert cue.text() == '↑' and 'Reading list' in cue.accessibleDescription()
+        assert abs(cue.geometry().center().x() - bar.rect().center().x()) <= 1
+        def cue_shows(tab):
+            image = cue.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+            return patterns[tab] * 3 in image.constBits().asstring(image.sizeInBytes())
+        assert cue_shows(top), 'Return cue did not paint the selected tab favicon'
+        tabs.setTabIcon(tabs.indexOf(top), icons[end])
+        assert cue_shows(end) and not cue_shows(top), 'Offscreen cue kept the stale favicon'
+        tabs.setTabIcon(tabs.indexOf(top), icons[top])
         assert cue.y() < bar.height() // 2 and not cue.geometry().intersects(scroll_handle().geometry())
         tabs.set_page_title(0, 'Books & notes')
         assert 'Books & notes' in cue.accessibleDescription()
         wheel(cue.geometry().center(), pixels=17, receiver=cue)
-        assert grip.maximum() - grip.value() == 17, 'Wheel over the compass did not scroll the rail'
+        assert grip.maximum() - grip.value() >= 119, 'Wheel over the compass lost the fast sidebar swipe'
         click(cue.geometry().center())
         assert mark(top) and not compass() and not changes and top.scroller.pos_px() == reading_position
-        wheel(bar.rect().center(), pixels=-6)
+        grip.setValue(grip.value() + 10)  # Leave the active row clipped but its icon visible.
         assert mark(top) and not compass(), 'A partly visible row got a return button'
         wheel(bar.rect().center(), pixels=-10000)
         click(mark(end))
