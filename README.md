@@ -177,7 +177,7 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 | :--- | :--- |
 | <kbd>,</kbd> <kbd>v</kbd> · `:tab-split` | Split with a neighboring tab. Use `:tab-split 4` to choose window tab 4. |
 | <kbd>,</kbd> <kbd>Shift</kbd>+<kbd>V</kbd> · `:tab-split name` | Find a partner by title, address, or folder path. A unique match opens on the right; for multiple matches, choose with <kbd>Tab</kbd>, then <kbd>Enter</kbd>. |
-| <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. |
+| <kbd>,</kbd> <kbd>w</kbd> · `:split-focus` | Focus the other pane. On a pinned tile, the filled half of the split badge identifies its pane. |
 | `:split-separate` | Return both panes to their own tabs without reloading. |
 
 Split a pin with an unpinned tab in either direction. Each keeps its place; you can mark or file either pane independently. Splits created within one group still mark and move together. Two pins must share a folder or both be loose. Without a target, `:tab-split` prefers the current group.

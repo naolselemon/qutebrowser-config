@@ -181,6 +181,36 @@ def _draw_pair_mark(painter, x, y, color):
     painter.restore()
 
 
+@lru_cache(maxsize=2)
+def _pin_window(left):
+    """Punch the partner's pane out of the shared window; fill the representative's."""
+    window = QPainterPath()
+    window.addRoundedRect(QRectF(0, 0, 14, 10), 2, 2)
+    window.addRoundedRect(QRectF(7 if left else 1.25, 1.25, 5.75, 7.5), .8, .8)
+    return window
+
+
+def _draw_split_pin(painter, row, icon, left, marked, accent):
+    # Center the window beside the favicon unless a filing ticket needs the space above it.
+    painter.save()
+    painter.translate(row.left(), row.top())
+    width = max(40, row.width())
+    if row.width() < width:
+        scale = row.width() / width
+        painter.scale(scale, scale)
+    if marked:
+        _draw_filing_mark(painter, width - 16, 2, accent)
+    if icon is None:
+        x = (width - 14) // 2
+    else:
+        x = (width - 36) // 2
+        icon.paint(painter, QRect(x, 5, 20, 20))
+        x += 22
+    painter.translate(x, 16 if marked else 10)
+    painter.fillPath(_pin_window(left), accent)
+    painter.restore()
+
+
 def _draw_filing_mark(painter, x, y, accent):
     """A checked ticket; leave the native number, split mark and site icon visible."""
     painter.save()
@@ -1391,6 +1421,7 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
     if target is not None and not target.data.pinned:
         target = None
     tabs = bar._tab_widget()
+    splits = getattr(bar.window(), '_zen_splits', None)
     batch = getattr(bar, '_zen_batch', None)
     current = bar.currentIndex()
     guide = getattr(bar, '_zen_rail_drop_guide', None)
@@ -1406,31 +1437,36 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
             continue
         if index >= bar.count() or not bar.isTabVisible(index) or not bar._tab_pinned(index):
             continue  # A native move/removal can precede the queued layout refresh.
-        dimmed = lifted is not None and tabs.widget(index) is lifted
+        tab = tabs.widget(index)
+        dimmed = lifted is not None and tab is lifted
         if dimmed:
             painter.save()
             painter.setOpacity(.38)
         selected = index == current
-        hovered = hover_tab is not None and tabs.widget(index) is hover_tab
+        hovered = hover_tab is not None and tab is hover_tab
         face = QRectF(row)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(_tint(accent if selected or hovered else foreground,
                                .23 if selected else .15 if hovered else .085))
         painter.drawRoundedRect(face, 10, 10)
 
-        if icons:
-            side = min(20, row.width() - 6)
-            logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
-            _tab_logo(tabs.widget(index), bar.tabIcon(index)).paint(painter, logo)
-        if batch is not None and batch.is_marked(tabs.widget(index)):
-            _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
+        pair = splits.by_tab.get(tab) if splits is not None else None
+        marked = batch is not None and batch.is_marked(tab)
+        icon = _tab_logo(tab, bar.tabIcon(index)) if icons else None
+        if pair is not None:
+            _draw_split_pin(painter, row, icon, tab is pair.tabs[0], marked, accent)
+        else:
+            if icon is not None:
+                side = min(20, row.width() - 6)
+                logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
+                icon.paint(painter, logo)
+            if marked:
+                _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
         painter.setPen(accent if selected or hovered else _tint(foreground, .84))
         painter.drawText(row.adjusted(1, 0, -1, -4),
                          int(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter), f'{ordinal_index:02}')
         if selected:
             painter.fillRect(QRectF(face.center().x() - 4, row.bottom() - 2, 8, 1.5), accent)
-        if _paired(bar, index):
-            _draw_pair_mark(painter, row.left() + 4, row.bottom() - 7, foreground)
         if previous:
             _draw_backtrack_notch(painter, row, accent)
         if dimmed:
