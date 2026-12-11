@@ -24,7 +24,7 @@ _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER =
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
 _TITLE_END = _SPACES_HEADER - 5  # Leave a paper gutter before the first scrolling heading.
 _PAGER_HEIGHT = 22
-_WHEEL_GAIN, _TOUCHPAD_GAIN = 10.8, 7.5
+_WHEEL_GAIN, _TOUCHPAD_GAIN = 21.6, 15.
 _SPRING_RATE = 1 / 34.  # Per millisecond.
 _COAST_MS = 105.  # Release tail of a wheel burst; touchpads supply their own inertia.
 
@@ -764,6 +764,7 @@ class _RailViewport(QObject):
     def _cancel_coast(self):
         self._carry = 0.
         self._last_notch = -inf
+        self._last_notch_delta = 0.
 
     def _resist(self, travel, held=0.):
         cap = self._edge_cap
@@ -862,7 +863,7 @@ class _RailViewport(QObject):
         else:
             self._animate()
 
-    def _wheel_step(self, delta, direct, momentum):
+    def _wheel_step(self, delta, direct, momentum, notch=0.):
         if not self._edge_cap:
             return
         self._follow_current = False
@@ -882,18 +883,22 @@ class _RailViewport(QObject):
         if (base - current) * delta < 0:
             base = current  # Never pay down the previous direction's queued notches.
         value = base + delta
-        body = max(0, self.bar.height() - self._boundary)
         if not direct:
+            body = self.bar.height() - self._boundary
             now = monotonic()
             gap, self._last_notch = now - self._last_notch, now
-            burst = gap < .12 and (base - current) * delta > 0
-            # Bound *pending* travel rather than throttling successive painted frames.
-            lead = max(min(abs(delta), 680.), min(1440., 2.1 * body))
+            # A fast spring can finish between detents of the same flick.
+            # Detect a burst from the input direction, not unfinished travel.
+            burst = gap < .12 and self._last_notch_delta * delta > 0
+            self._last_notch_delta = delta
+            # Always allow one full detent. Bound queued travel in detents and
+            # viewport heights so a faster wheel still reverses on the next frame.
+            lead = max(notch, 3 * min(notch, body))
             value = max(current - lead, min(current + lead, value))
             if burst and 0 < value < self._limit and not self._pull:
                 # Project only the latest cadence; don't stack one flick per tick.
-                room = max(0., 3.25 * body - abs(value - current))
-                self._carry = copysign(min(room, 1200., abs(delta) * min(2.4, .105 / max(.016, gap))), delta)
+                room = max(0., 4 * body - abs(value - current))
+                self._carry = copysign(min(room, 2 * notch, abs(delta) * min(2.4, .105 / max(.016, gap))), delta)
         self._target = max(0., min(value, self._limit))
         self._pull_target = value - self._target
         if self._pull_target * delta > 0:
@@ -905,10 +910,10 @@ class _RailViewport(QObject):
             self._velocity = 0.
             self._move(self._target + self._pull_target)
         else:
-            if not self._pull and not self._pull_target:
-                # Launch toward the new notch immediately, including on reversal.
-                # A resisted edge and its recoil still use the unassisted spring.
-                self._velocity = 1.45 * (self._target - current) * _SPRING_RATE
+            if not self._pull:
+                # Accelerate the in-range part even if this notch will hit an
+                # edge. A notch starting at the edge still stretches from rest.
+                self._velocity = 1.8 * (self._target - current) * _SPRING_RATE
             self._animate()
         if self._pull_target and self._pull and not self._touching:
             self._release.start()
@@ -940,10 +945,9 @@ class _RailViewport(QObject):
                                    and event.pointingDevice().type() == QInputDevice.DeviceType.Mouse):
                 self._wheel_step(-pixels.y() * _TOUCHPAD_GAIN, True, momentum)
             else:
-                lines = -angle / 120 * QApplication.wheelScrollLines()
-                delta = lines * self.bar.fontMetrics().height() * _WHEEL_GAIN
-                if delta:
-                    self._wheel_step(delta, momentum, momentum)
+                notch = QApplication.wheelScrollLines() * self.bar.fontMetrics().height() * _WHEEL_GAIN
+                if notch and angle:
+                    self._wheel_step(-angle / 120 * notch, momentum, momentum, notch)
         if momentum or phase == Qt.ScrollPhase.ScrollEnd:
             self._release_edge()
         event.accept()  # Even at an edge: never pass the gesture to native tab switching.
