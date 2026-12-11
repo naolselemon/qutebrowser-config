@@ -1,14 +1,17 @@
 (extraCSS) => {
-    // Read the cascade the browser actually used. This includes imported, opaque
-    // cross-origin and adopted sheets without inspecting or fetching any of them.
+    // Read the cascade the browser actually used, including imported, opaque
+    // cross-origin and adopted sheets. Never fetch a site's stylesheets.
     const mark = 'data-qute-paint-' + Math.random().toString(36).slice(2);
-    const sample = mark + '-sample', bridge = mark + '-source';
+    const sample = mark + '-sample', branch = mark + '-branch', bridge = mark + '-source';
     const sheet = new CSSStyleSheet();
     // Expose authored inheritance at the menu boundary, not at the document root.
     // The editor layer uses ID selectors. Its sampling rule must undo those
     // too, without reverting any rule from the site's own layers.
     sheet.replaceSync(`@layer qute-site-source, qute-site-overrides, qute-site-paint;
-        @layer qute-site-source { [${bridge}] {} }
+        @layer qute-site-source {
+            [${bridge}] {}
+            :where([${branch}]) {}
+        }
         @layer qute-site-overrides { ${extraCSS}
             ${extraCSS ? `:is([${sample}], #qute-a#qute-b#qute-c) {all:revert-layer!important}` : ''}
         }
@@ -19,7 +22,7 @@
             ::selection { background-color: #264f78 !important; color: #f0f6fc !important; }
             ::placeholder { color: #a5afbc !important; }
         } }`);
-    const sourceStyle = sheet.cssRules[1].cssRules[0].style;
+    const [sourceStyle, rowFloor] = Array.from(sheet.cssRules[1].cssRules, rule => rule.style);
     const rules = sheet.cssRules[3].cssRules[0];
     const tokens = new Map(), mapped = new Map();
     const staticRuleCount = rules.cssRules.length, sweepStep = 256;
@@ -31,13 +34,21 @@
     const rows = 'li,[role="listitem"],[role="row"]';
     const inactive = ':disabled:not(fieldset),[aria-disabled="true"]';
     let frame = 0, converter;
-    let interactionOnly = true, hoverGroup, sourceGroup;
-    let readMark = mark;
+    let interactionOnly = true, focusBatch = false, activeGroup, sourceGroup;
+    let sampling = false;
     const inherited = ['color', '-webkit-text-fill-color', 'color-scheme', 'fill', 'stroke'];
     const nativePaint = [];
     const groupWitness = [];
-    const hoveredGroups = new Set();
+    const nativeVars = new Map();
+    let knownVars, needsBridge;
+    const touchedGroups = new Set();
+    const groupProbe = [];
+    const hidden = new Map();
+    let focusPaint;
     const earlyToggles = new WeakMap();
+    const activeIds = new WeakMap();
+    const opaqueSheets = new WeakSet();
+    let activeChange;
 
     function channels(value) {
         const rgb = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(value);
@@ -231,6 +242,7 @@
     function scan(el, writes, parentInk, muted, deep = true) {
         const name = el.localName;
         if (unpainted.test(name)) return;
+        if (el.hasAttribute('aria-activedescendant')) activeIds.set(el, el.getAttribute('aria-activedescendant'));
         const startsMuted = !muted && el.matches(inactive);
         muted ||= startsMuted;
         const inkRole = muted ? 'muted' : 'ink';
@@ -255,7 +267,7 @@
                     }
                 }
                 value = value.trimStart();
-                if (value !== (glyph.getAttribute(readMark) || '')) writes.push([glyph, value]);
+                if (value !== previousPaint(glyph)) writes.push([glyph, value]);
             }
             return;
         }
@@ -277,34 +289,41 @@
             }
         }
         value = value.trimStart();
-        if (value !== (el.getAttribute(readMark) || '')) writes.push([el, value]);
+        if (value !== previousPaint(el)) writes.push([el, value]);
         if (!deep) return;
         if (el.shadowRoot) {
             observe(el.shadowRoot);
+            // attachShadow() need not emit a DOM mutation. If a row gained a
+            // root since priming, flush will retry before publishing its paints.
+            if (sampling) return;
             for (const child of el.shadowRoot.children) scan(child, writes, ink, muted);
         }
         for (let child = el.firstElementChild; child; child = child.nextElementSibling) scan(child, writes, ink, muted);
     }
 
-    // Move only our private token while sampling. Every normal page paint
-    // keeps the original single-attribute selectors.
-    function expose(el) {
-        const value = el.getAttribute(mark);
-        el.setAttribute(sample, value || '');
-        if (value) el.removeAttribute(mark);
+    function previousPaint(el) {
+        return (sampling ? hidden.get(el) : el.getAttribute(mark)) || '';
     }
 
-    function cover(el) {
-        const value = el.getAttribute(sample);
+    function expose(el) {
+        const value = el.getAttribute(mark);
+        hidden.set(el, value);
+        if (value) el.removeAttribute(mark);
+        if (extraCSS) el.setAttribute(sample, '');
+    }
+
+    function cover(el, value = hidden.get(el)) {
         if (value) el.setAttribute(mark, value);
-        el.removeAttribute(sample);
+        if (extraCSS) el.removeAttribute(sample);
+        hidden.delete(el);
     }
 
     // A group may itself change ink or color-scheme through :has(:hover),
     // without a mutation. Compare its live, unmasked values before reusing
     // the authored boundary. Do not inspect (possibly cross-origin) CSSOM.
-    function sameBoundary(remember) {
+    function sameBoundary(remember, focus) {
         expose(sourceGroup);
+        let keepExposed = false;
         try {
             const style = getComputedStyle(sourceGroup);
             for (let i = 0; i < inherited.length; i++) {
@@ -312,13 +331,23 @@
                 if (remember) groupWitness[i] = value;
                 else if (groupWitness[i] !== value) return false;
             }
+            // A menu can change its own surface or pseudo-icon via :has(:focus),
+            // even when every inherited color stays the same. Probe only the
+            // group, not its rows. Pointer-only frames keep their cheaper check.
+            if (focus) {
+                scan(sourceGroup, groupProbe, null, false, false);
+                const paint = groupProbe.pop()?.[1] || '';
+                if (remember) focusPaint = paint;
+                else if (paint !== focusPaint) return false;
+            }
+            keepExposed = !remember;  // A successful local read closes the same boundary in flush().
             return true;
         } finally {
-            cover(sourceGroup);
+            if (!keepExposed) cover(sourceGroup);
         }
     }
 
-    function primeBoundary() {
+    function primeBoundary(focus) {
         // Restore only color and color-scheme. Copying resolved SVG or text
         // fills would turn inherited currentColor into a fixed RGB for children.
         const group = sourceGroup;
@@ -331,50 +360,172 @@
             group.removeAttribute(bridge);
             cover(group);
         }
-        if (sourceGroup) sameBoundary(true);
+        focusPaint = undefined;
+        if (sourceGroup) {
+            sameBoundary(true, focus);
+            needsBridge = groupWitness[0] !== nativePaint[0] || groupWitness[2] !== nativePaint[2];
+        }
     }
 
-    function canSampleGroup() {
-        if (!interactionOnly || !sourceGroup || hoverGroup !== sourceGroup || roots.size !== 1) return false;
+    function touchesShadow(group) {
+        // Only on the full read. A sibling widget cannot supply this group's
+        // inherited paint; a host inside it or an ancestor with slots can.
+        if (roots.size > 1) for (const root of roots.keys()) {
+            if (root.host && (group.contains(root.host) || root.host.contains(group))) return true;
+        }
+        return false;
+    }
+
+    function canSampleGroup(entireMenu) {
+        if (!interactionOnly || !sourceGroup || activeGroup !== sourceGroup) return false;
         if (!sourceGroup.isConnected) return false;
+        // A newly attached ancestor can project this menu through a slot
+        // without moving any of its light DOM. Discover it on this interaction.
+        for (let el = sourceGroup; el; el = el.parentElement) {
+            if (el.shadowRoot) {
+                if (!roots.has(el.shadowRoot)) dirty.add(el);
+                return false;
+            }
+        }
         // A nested link and its enclosing list row can both be dirty. Only
         // sample if every affected branch starts at a row we'll expose.
         for (let node of dirty) {
+            if (entireMenu && sourceGroup.contains(node)) continue;
             while (node && node.parentElement !== sourceGroup) node = node.parentElement;
             if (!node || !dirty.has(node)) return false;
         }
-        if (sameBoundary(false)) return true;
+        if (sameBoundary(false, focusBatch)) return true;
         dirty.add(sourceGroup);  // Its own authored state changed as well as the row's.
         return false;
     }
 
+    // Registered custom properties can resolve colors at the parent rather
+    // than at the option. Only move inheritance down when those inputs agree.
+    // CSSOM lists custom properties after the built-in longhands.
+    function variableInputs(style, save) {
+        let count = 0;
+        for (let i = style.length - 1; i >= 0; i--) {
+            const name = style.item(i);
+            if (!name.startsWith('--')) break;
+            if (++count > 32) return false;
+            const value = style.getPropertyValue(name);
+            if (save) nativeVars.set(name, value);
+            else if (nativeVars.get(name) !== value) return false;
+        }
+        return save || nativeVars.size === count;
+    }
+
+    // A row-local inheritance floor avoids two restyles of the entire menu.
+    // Use it only where ordinary author rules outrank the floor and the row
+    // doesn't explicitly depend on its parent's ink/scheme. Inspect readable
+    // rules for this shortcut only; opaque/complex CSS still uses live samples.
+    function rowCascade(group, move) {
+        if (extraCSS || !knownVars) return false;
+        // Reject opaque/large sheets by length before touching computed style.
+        // Read small sheets live: CSSOM edits need not produce DOM mutations.
+        let remaining = Math.min(64, 16 + group.childElementCount);
+        const lists = [];
+        let topCount = 0;
+        for (const sheets of [document.styleSheets, document.adoptedStyleSheets]) {
+            if (sheets.length > remaining + 1) return false;
+            for (const css of sheets) {
+                if (css === sheet || css.disabled) continue;
+                if (opaqueSheets.has(css) || css.href && new URL(css.href).origin !== location.origin) return false;
+                try {
+                    const list = css.cssRules;
+                    if ((topCount += list.length) > remaining) return false;
+                    lists.push(list);
+                } catch (error) {
+                    if (error.name !== 'SecurityError') throw error;
+                    opaqueSheets.add(css);
+                    return false;
+                }
+            }
+        }
+        if (!variableInputs(getComputedStyle(group), false)) return false;
+        const targets = [];
+        for (const el of dirty) if (el.parentElement === group) targets.push(el);
+        if (!targets.length || targets.some(el => !/^(div|li|span)$/.test(el.localName))) return false;
+        function contextual(style) {
+            return style.all || style.animationName || style.transitionProperty ||
+                style.webkitTextFillColor || style.fill || style.stroke;
+        }
+        for (let el = group; el; el = el.parentElement) {
+            if (contextual(el.style) || el.getAnimations().length) return false;
+        }
+        if (move && /attr\(|\\/i.test(group.style.cssText)) return false;
+        function safe(style, matches) {
+            if (contextual(style)) return false;
+            if (!style.color && !style.colorScheme) return true;
+            // A literal color is independent of inherited color. System colors,
+            // explicit inherit, relative colors and variables aren't necessarily.
+            return ((!style.color || /^(?:rgba?\([\d., %]+\)|#[\da-f]+)$/i.test(style.color)) &&
+                !style.colorScheme) || !matches();
+        }
+        if (targets.some(el => el.getAnimations().length || !safe(el.style, () => true))) return false;
+        const groupHas = group.id && `#${CSS.escape(group.id)}:has(`;
+        function visit(rules) {
+            if (rules.length > remaining) return false;
+            remaining -= rules.length;
+            for (const rule of rules) {
+                if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule) {
+                    if (!visit(rule.cssRules)) return false;
+                } else if (rule instanceof CSSStyleRule && !rule.cssRules.length) {
+                    const selector = rule.selectorText;
+                    if (move) {
+                        if (/[+~]|:nth-|\\/.test(selector)) return false;
+                        if (selector.includes(':has(') && selector.split(',').some(part => {
+                            part = part.trim();
+                            return part.includes(':has(') && !(groupHas && part.startsWith(groupHas) &&
+                                /^[^()]*\)(?:::(?:before|after))?$/.test(part.slice(groupHas.length)));
+                        })) return false;
+                        // An ID-specific selector can paint *other* rows too.
+                        // Only skip it when neither the old nor new ID matches.
+                        const rest = selector.replace(/\[aria-activedescendant=(?:"([\w-]+)"|([\w-]+))\]/gi,
+                            (match, quoted, bare) => (quoted || bare) === move.from || (quoted || bare) === move.to ? match : '');
+                        if (/aria-activedescendant/i.test(rest) || /attr\(|\\/i.test(rule.style.cssText)) return false;
+                    }
+                    if (!safe(rule.style, () => targets.some(el => el.matches(selector)))) return false;
+                } else if (!(rule instanceof CSSFontFaceRule)) return false;
+            }
+            return true;
+        }
+        return lists.every(visit);
+    }
+
     function flush() {
         frame = 0;
+        const focus = focusBatch;
+        const move = activeChange;
+        activeChange = null;
+        const plain = focus && activeGroup && sourceGroup === activeGroup && interactionOnly &&
+            (!move || move.owner === activeGroup) && rowCascade(activeGroup, move);
+        const entireMenu = move && !plain && move.owner === activeGroup && !extraCSS;
+        if (move && !plain) dirty.add(move.owner);
         let writes;
-        const local = canSampleGroup();
-        const marked = local ? [] : null;
+        const local = canSampleGroup(entireMenu);
+        const initialRoots = roots.size;
         // Read all authored paints together, then write without interleaving
         // style calculations. No timer loop or scroll handler.
         try {
+            sampling = local;
             if (local) {
-                sourceGroup.setAttribute(bridge, '');
-                expose(sourceGroup);
-                readMark = sample;
-                // Hide only our rules, not the row. :hover, CSS variables,
-                // intrinsic sizes and nested icon selectors remain live.
+                if (!plain && needsBridge) sourceGroup.setAttribute(bridge, '');
+                // Opaque sheets and owner-dependent selectors can affect every
+                // option. Scan that menu, not the surrounding page. Omit the
+                // group itself: its source paint was just checked.
                 for (const row of dirty) {
-                    if (row.parentElement !== sourceGroup) continue;
-                    expose(row);
-                    marked.push(row);
+                    if (entireMenu ? row !== sourceGroup : row.parentElement !== sourceGroup) continue;
+                    if (plain) row.setAttribute(branch, '');
+                    if (!entireMenu) expose(row);
                     for (const child of row.querySelectorAll(extraCSS ? '*' : `[${mark}]`)) {
                         expose(child);
-                        marked.push(child);
                     }
                 }
             } else {
                 // A mixed batch or a first entry can change the group's own
                 // :has() paint. Visit the whole group only if that paint changed.
-                for (const group of hoveredGroups) {
+                for (const group of touchedGroups) {
                     if (!group.parentElement || group.getRootNode() !== document || dirty.has(group)) continue;
                     if (!writes) {
                         writes = [];
@@ -402,41 +553,64 @@
                     writes = [];
                     if (!local) sheet.disabled = true;
                 }
-                scan(node, writes, source && getComputedStyle(source).color, muted);
+                if (local && entireMenu && node === sourceGroup) {
+                    // The unchanged menu's own paint was just checked. Only
+                    // descendants need re-reading under its native inheritance.
+                    muted ||= node.matches(inactive);
+                    for (const child of node.children) scan(child, writes, nativePaint[0], muted);
+                } else scan(node, writes, local ? nativePaint[0] : source && getComputedStyle(source).color, muted);
             }
             if (!local) {
                 sourceGroup = undefined;
-                if (writes && hoveredGroups.has(hoverGroup) && hoverGroup.isConnected && roots.size === 1) {
-                    // First entry, a new group, focus, and DOM/style changes
-                    // all take the full reference path before reusing it.
-                    const style = getComputedStyle(hoverGroup);
+                if (writes && touchedGroups.has(activeGroup) && activeGroup.isConnected && !touchesShadow(activeGroup)) {
+                    // Prime from the destination of either input method, after
+                    // the full read for first entry or a changed boundary.
+                    const style = getComputedStyle(activeGroup);
+                    nativeVars.clear();
+                    knownVars = focus && variableInputs(style, true);
                     for (let i = 0; i < inherited.length; i++) {
                         const prop = inherited[i], value = style.getPropertyValue(prop);
                         nativePaint[i] = value;
                         if ((prop === 'color' || prop === 'color-scheme') && sourceStyle.getPropertyValue(prop) !== value) {
                             sourceStyle.setProperty(prop, value, 'important');
+                            rowFloor.setProperty(prop, value);
                         }
                     }
-                    sourceGroup = hoverGroup;
+                    sourceGroup = activeGroup;
                 }
+            } else if (writes && roots.size === initialRoots) {
+                // Restore the new token directly; don't publish partial samples
+                // or briefly restore an obsolete paint on the moving row.
+                for (const [el, value] of writes) hidden.set(el, value);
             }
         } finally {
+            sampling = false;
+            if (local && plain) for (const el of dirty) {
+                if (el.parentElement === sourceGroup) el.removeAttribute(branch);
+            }
             dirty.clear();
-            hoveredGroups.clear();
+            touchedGroups.clear();
+            focusBatch = false;
             interactionOnly = true;
             if (local) {
                 sourceGroup.removeAttribute(bridge);
-                readMark = mark;
-                cover(sourceGroup);
-                for (const el of marked) cover(el);
+                for (const [el, value] of hidden) cover(el, value);
             } else if (writes) sheet.disabled = false;
         }
+        if (local && roots.size !== initialRoots) {
+            // Sampling light DOM cannot unmask a newly discovered shadow tree.
+            // Discard these reads and repaint this group with the sheet off.
+            dirty.add(sourceGroup);
+            interactionOnly = false;
+            flush();
+            return;
+        }
         if (!writes) return;
-        for (const [el, value] of writes) {
+        if (!local) for (const [el, value] of writes) {
             if (value) el.setAttribute(mark, value);
             else el.removeAttribute(mark);
         }
-        if (!local && sourceGroup) primeBoundary();
+        if (!local && sourceGroup) primeBoundary(focus);
         if (tokens.size >= sweepAt) scheduleSweep();
     }
 
@@ -478,22 +652,24 @@
         else {
             // A row may use :hover/:focus-within while its nested link uses
             // :hover/:focus. Refresh each whose state could have changed.
-            // Press and focus may reuse the same verified row boundary. Any
-            // accompanying mutation still promotes the entire batch to a full read.
+            // Press and focus can reuse a verified row boundary. Unrelated
+            // mutations still promote the batch to a full read.
             const row = el.closest(rows), control = el.closest(actionable);
             const parent = (row || control)?.parentElement;
             const group = parent instanceof HTMLElement && parent !== document.body &&
                 parent !== document.documentElement && parent.getRootNode() === document ? parent : null;
-            if (event.type === 'pointerover') {
-                hoverGroup = group;
-            } else if (event.type === 'pointerout' &&
-                       (!(event.relatedTarget instanceof Node) || !hoverGroup?.contains(event.relatedTarget))) {
-                hoverGroup = null;
+            const focus = event.type === 'focusin' || event.type === 'focusout';
+            if (event.type === 'pointerover' || event.type === 'focusin') {
+                activeGroup = group;
+            } else if ((event.type === 'pointerout' || event.type === 'focusout') && activeGroup === group &&
+                       !(event.relatedTarget instanceof Node && group?.contains(event.relatedTarget))) {
+                activeGroup = null;
             }
             for (const target of [row, control]) {
                 if (target && !(event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) {
                     enqueue(target, true);
-                    if (group) hoveredGroups.add(group);
+                    focusBatch ||= focus;
+                    if (group) touchedGroups.add(group);
                 }
             }
         }
@@ -501,10 +677,39 @@
 
     function changed(records, root) {
         let detached = false;
+        // Focus can remain on a listbox for the entire navigation. Resolve
+        // both IDs before processing its accompanying selected/class changes,
+        // regardless of the order in which the application wrote them.
+        for (const record of records) if (record.attributeName === 'aria-activedescendant') {
+            const owner = record.target, from = activeIds.get(owner), to = owner.getAttribute(record.attributeName);
+            activeIds.set(owner, to);
+            const old = from && root.getElementById(from), next = to && root.getElementById(to);
+            if (old) enqueue(old, true);
+            if (next) enqueue(next, true);
+            if (root !== document || owner !== document.activeElement || !old || !next ||
+                old.parentElement !== owner || next.parentElement !== owner || (activeChange && activeChange.owner !== owner)) {
+                enqueue(owner);
+                // A focused combobox can own a popup elsewhere in the DOM.
+                // An owner-ID selector may change siblings of either option.
+                for (const item of [old, next]) if (item && !owner.contains(item)) {
+                    enqueue(item.closest('[role="listbox"],[role="menu"],[role="tree"],[role="grid"]') ||
+                        item.parentElement);
+                }
+            } else {
+                activeGroup = owner;
+                activeChange = {owner, from: activeChange?.from || from, to};
+                touchedGroups.add(owner);
+                focusBatch = true;
+            }
+        }
         for (const change of records) {
             const el = change.target;
             if (change.type === 'attributes') {
-                if (change.attributeName !== mark && change.attributeName !== sample && change.attributeName !== bridge) {
+                if (change.attributeName === 'aria-activedescendant') continue;
+                if (focusBatch && dirty.has(el) &&
+                    /^(?:tabindex|class|aria-selected|aria-checked)$/.test(change.attributeName)) continue;
+                if (change.attributeName !== mark && change.attributeName !== sample &&
+                    change.attributeName !== bridge && change.attributeName !== branch) {
                     enqueue(el.matches('style,link[rel~="stylesheet"]') ? root : el);
                 }
             } else if (change.type === 'characterData') {
@@ -527,7 +732,7 @@
                 }
             }
         }
-        if (detached && hoverGroup && !hoverGroup.isConnected) hoverGroup = sourceGroup = null;
+        if (detached && activeGroup && !activeGroup.isConnected) activeGroup = sourceGroup = null;
         if (detached) for (const scope of roots.keys()) {
             if (scope.host && (!scope.host.isConnected || scope.host.ownerDocument !== document)) {
                 retiredNodes += clearMarks(scope);
