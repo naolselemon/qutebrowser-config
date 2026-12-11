@@ -181,6 +181,36 @@ def _draw_pair_mark(painter, x, y, color):
     painter.restore()
 
 
+@lru_cache(maxsize=2)
+def _pin_window(left):
+    """Punch the partner's pane out of the shared window; fill the representative's."""
+    window = QPainterPath()
+    window.addRoundedRect(QRectF(0, 0, 14, 10), 2, 2)
+    window.addRoundedRect(QRectF(7 if left else 1.25, 1.25, 5.75, 7.5), .8, .8)
+    return window
+
+
+def _draw_split_pin(painter, row, icon, left, marked, accent):
+    # Center the window beside the favicon unless a filing ticket needs the space above it.
+    painter.save()
+    painter.translate(row.left(), row.top())
+    width = max(40, row.width())
+    if row.width() < width:
+        scale = row.width() / width
+        painter.scale(scale, scale)
+    if marked:
+        _draw_filing_mark(painter, width - 16, 2, accent)
+    if icon is None:
+        x = (width - 14) // 2
+    else:
+        x = (width - 36) // 2
+        icon.paint(painter, QRect(x, 5, 20, 20))
+        x += 22
+    painter.translate(x, 16 if marked else 10)
+    painter.fillPath(_pin_window(left), accent)
+    painter.restore()
+
+
 def _draw_filing_mark(painter, x, y, accent):
     """A checked ticket; leave the native number, split mark and site icon visible."""
     painter.save()
@@ -306,6 +336,11 @@ def _shelf_padding(bar, index):
     # Folder headers borrow native row padding, never tab indexes.
     first_folder = next(iter(spaces.before), -1)
     top = _LOOSE_TOP if index == spaces.first and spaces.loose_total else 0
+    if getattr(spaces, 'section_collapsed', False):
+        # The closed cabinet needs only its title, after the last loose pin
+        # or above the first native band when there are no loose tiles.
+        header = _SPACES_HEADER if index == spaces.last else 0
+        return (top, header) if spaces.shelf_has_pins else (header, 0)
     if index == first_folder:
         top += _SPACES_HEADER
     top += _FOLDER_HEADER * len(spaces.before.get(index, ()))
@@ -734,6 +769,7 @@ def _paint_folders(painter, bar, region, spaces, accent, foreground, small_font)
 
 
 _Stop = namedtuple('_Stop', 'path label x width')
+_DISCLOSURE_PITCH = 14  # Space between station labels and the trailing fold chevron.
 
 
 def _station_layout(width, count, path, font, headings, focus):
@@ -746,7 +782,7 @@ def _station_layout(width, count, path, font, headings, focus):
     root_fm, fm = QFontMetrics(root_font), QFontMetrics(label_font)
     # Spend surplus width on the paper margins, not the compact leaf's text.
     left = min(22, max(14, (width - 88) // 2))
-    right = width - left
+    right = width - left - _DISCLOSURE_PITCH
     span = max(0, right - left)
     root = '‹ Spaces' if focus else 'Spaces'
     root_width = root_fm.horizontalAdvance(root) + 1
@@ -847,6 +883,26 @@ class _StationButton(QToolButton):
             p.end()
 
 
+class _SectionDisclosure(_StationButton):
+    def _activate(self):
+        self.stations.view.bar._zen_spaces.toggle_section()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(MainWindow._zen_theme_palette['accent']), 1.6,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.translate(self.width() - 8., self.height() / 2.)
+        if self.isChecked():
+            p.rotate(-90)  # Closed points into the section; open points down.
+        tip = QPainterPath(QPointF(-3.5, -1.5))
+        tip.lineTo(0, 2.)
+        tip.lineTo(3.5, -1.5)
+        p.drawPath(tip)
+        p.end()
+
+
 class _StationControls:
     """Pool just the visible stops. Re-layout on route/geometry changes, not animation frames."""
 
@@ -858,6 +914,9 @@ class _StationControls:
         self.view = view
         self.buttons = []
         self.pressed = self.face = self._key = None
+        self.disclosure = _SectionDisclosure(self)
+        self.disclosure.setCheckable(True)
+        self.disclosure.hide()
         self.place()
 
     def cancel_press(self):
@@ -873,7 +932,8 @@ class _StationControls:
         route = view.route
         if focus and route != focus and not route.startswith(focus + '/'):
             route = focus
-        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus) if shown else None
+        collapsed = getattr(spaces, 'section_collapsed', False)
+        key = (bar.width(), len(spaces.names), route, bar.font(), view.cabinet_top(), focus, collapsed) if shown else None
         if key == self._key:
             return
         self._key = key
@@ -882,8 +942,19 @@ class _StationControls:
         if key is not None:
             self.face = _station_layout(*key[:4], spaces.heading_info, focus)
             stops = self.face[2]
+            _, font, _, tally = self.face
+            right = bar.width() - stops[0].x + 3
+            width = _DISCLOSURE_PITCH + 6 + (QFontMetrics(font).horizontalAdvance(tally) + 3 if tally else 0)
+            self.disclosure.setGeometry(right - width, view.cabinet_top() + self.label_top - 3,
+                                        width, self.label_height + 6)
+            self.disclosure.setChecked(collapsed)
+            action = 'Expand Spaces' if collapsed else 'Collapse Spaces'
+            self.disclosure.setAccessibleName(action)
+            self.disclosure.setToolTip(action + ' (:space-toggle)')
+            self.disclosure.show()
         else:
             self.face = None
+            self.disclosure.hide()
         for i, stop in enumerate(stops):
             if i == len(self.buttons):
                 self.buttons.append(_StationButton(self))
@@ -905,6 +976,8 @@ class _StationControls:
 
     def dispose(self):
         self.cancel_press()
+        self.disclosure.hide()
+        self.disclosure.deleteLater()
         for button in self.buttons:
             button.hide()
             button.deleteLater()
@@ -1001,7 +1074,7 @@ def _draw_switchyard(p, bar, view, count, palette, accent, foreground):
     if tally:
         p.setFont(label_font)
         p.setPen(foreground)
-        p.drawText(QRectF(inset, label_top, right - inset, label_height),
+        p.drawText(QRectF(inset, label_top, right - inset - _DISCLOSURE_PITCH, label_height),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tally)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(_tint(accent, .80))
@@ -1348,6 +1421,7 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
     if target is not None and not target.data.pinned:
         target = None
     tabs = bar._tab_widget()
+    splits = getattr(bar.window(), '_zen_splits', None)
     batch = getattr(bar, '_zen_batch', None)
     current = bar.currentIndex()
     guide = getattr(bar, '_zen_rail_drop_guide', None)
@@ -1363,31 +1437,36 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
             continue
         if index >= bar.count() or not bar.isTabVisible(index) or not bar._tab_pinned(index):
             continue  # A native move/removal can precede the queued layout refresh.
-        dimmed = lifted is not None and tabs.widget(index) is lifted
+        tab = tabs.widget(index)
+        dimmed = lifted is not None and tab is lifted
         if dimmed:
             painter.save()
             painter.setOpacity(.38)
         selected = index == current
-        hovered = hover_tab is not None and tabs.widget(index) is hover_tab
+        hovered = hover_tab is not None and tab is hover_tab
         face = QRectF(row)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(_tint(accent if selected or hovered else foreground,
                                .23 if selected else .15 if hovered else .085))
         painter.drawRoundedRect(face, 10, 10)
 
-        if icons:
-            side = min(20, row.width() - 6)
-            logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
-            _tab_logo(tabs.widget(index), bar.tabIcon(index)).paint(painter, logo)
-        if batch is not None and batch.is_marked(tabs.widget(index)):
-            _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
+        pair = splits.by_tab.get(tab) if splits is not None else None
+        marked = batch is not None and batch.is_marked(tab)
+        icon = _tab_logo(tab, bar.tabIcon(index)) if icons else None
+        if pair is not None:
+            _draw_split_pin(painter, row, icon, tab is pair.tabs[0], marked, accent)
+        else:
+            if icon is not None:
+                side = min(20, row.width() - 6)
+                logo = QRect(row.left() + (row.width() - side) // 2, row.top() + 5, side, side)
+                icon.paint(painter, logo)
+            if marked:
+                _draw_filing_mark(painter, row.right() - 15, row.top() + 2, accent)
         painter.setPen(accent if selected or hovered else _tint(foreground, .84))
         painter.drawText(row.adjusted(1, 0, -1, -4),
                          int(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter), f'{ordinal_index:02}')
         if selected:
             painter.fillRect(QRectF(face.center().x() - 4, row.bottom() - 2, 8, 1.5), accent)
-        if _paired(bar, index):
-            _draw_pair_mark(painter, row.left() + 4, row.bottom() - 7, foreground)
         if previous:
             _draw_backtrack_notch(painter, row, accent)
         if dimmed:

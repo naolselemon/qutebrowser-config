@@ -72,6 +72,7 @@ class _Spaces(QObject):
         self.tabs = self.browser.widget
         self.bar = self.tabs.tab_bar()
         self.names = {}  # Canonical path -> own collapsed flag, in shelf preorder.
+        self._section_closed = False
         self.focus_root = None
         self._focus_folds = {}  # Temporary overrides; names always carries the durable flags.
         self._scope_indices = None  # Native membership, including hidden tabs in this folder.
@@ -158,7 +159,15 @@ class _Spaces(QObject):
         self.names = preorder
         self._index_folds()
 
+    @property
+    def section_collapsed(self):
+        return self._section_closed and self.focus_root is None
+
     def _index_folds(self):
+        if self.section_collapsed:
+            self._folded.clear()
+            self.visible_owner.clear()
+            return
         folded, owners = set(), {}
         preview = set(self.previewed) if self.previewed else ()
         for path, closed in self.names.items():
@@ -264,17 +273,17 @@ class _Spaces(QObject):
         first = last = -1
         total = loose = 0
         visible_pins = 0
+        section_closed = self.section_collapsed
         for i in range(self.tabs.count()):
             tab = self.tabs.widget(i)
             if tab is None:
                 continue
             visible = self.bar.isTabVisible(i)
-            if visible:
-                if first_native < 0:
-                    first_native = i
-                if scope is None:
-                    visible_indices.append(i)
+            if visible and first_native < 0:
+                first_native = i
             if not tab.data.pinned:
+                if visible and scope is None:
+                    visible_indices.append(i)
                 continue
             total += 1
             name = self.members.get(tab)
@@ -282,12 +291,16 @@ class _Spaces(QObject):
                 visible_pins += 1  # Painted ordinals stay global, even in a focused subtree.
             if name is not None:
                 counts[name] += 1
+                if section_closed:
+                    if visible:
+                        folded.add(i)
+                    continue
             if scope is not None:
                 if name not in self.visible_owner:
                     continue
                 scope.add(i)
-                if visible:
-                    visible_indices.append(i)
+            if visible:
+                visible_indices.append(i)
             if name is None:
                 loose += 1
             else:
@@ -333,14 +346,15 @@ class _Spaces(QObject):
                 before[heads[name]] = tuple(pending)
                 pending.clear()
         has_pins = first >= 0
-        if not has_pins and pending and first_native >= 0:
-            # Qt needs a real band to host empty headings. Its own row is
-            # still outside the projection when the empty folder is focused.
-            first = last = first_native
-            if scope is not None:
+        if not has_pins and (pending or section_closed) and first_native >= 0:
+            # Prefer an ordinary row when available. Only an all-filed or
+            # empty focused rail needs a hidden tab's band for its title.
+            if not visible_indices:
                 visible_indices.append(first_native)
-            before[first] = tuple(pending)
-            pending.clear()
+            first = last = visible_indices[0]
+            if pending:
+                before[first] = tuple(pending)
+                pending.clear()
         self.visible_indices = tuple(visible_indices)
         self.loose_rows = loose_rows
         projection_changed = self.focus_root != self._projected_root
@@ -486,6 +500,24 @@ class _Spaces(QObject):
             raise cmdutils.CommandError('Cannot move a space into itself or its descendants.')
         self._edit_branch(source, parent, source.rpartition('/')[2])
 
+    def toggle_section(self):
+        """Fold the named shelf, not its individual folders or the native tabs."""
+        if not self.names:
+            return
+        ending_focus = self.focus_root is not None
+        closed = not self.section_collapsed
+        self._clear_drag()
+        if ending_focus:
+            self._reset_focus()
+        else:
+            self._remember_place()
+        self._section_closed = closed
+        self._index_folds()
+        self.refresh_layout()
+        if ending_focus:
+            self._restore_focus_place()
+        self._changed()
+
     def toggle(self, text):
         name = self._name(text)
         if name == self.focus_root:
@@ -521,6 +553,8 @@ class _Spaces(QObject):
         self._focus_folds.pop(name, None)
         parent = self._parents.pop(name)
         del self.names[name]
+        if not self.names:
+            self._section_closed = False
         del self.heading_info[name]
         for tab in self.browser.widgets():
             if self.members.get(tab) == name:
@@ -932,6 +966,10 @@ class _Spaces(QObject):
             records[name] = record
             if collapsed:
                 record['collapsed'] = True
+        if self._section_closed:
+            # Add window metadata once. Older loaders still read every folder
+            # and ignore the extra key, just as we accept their unmarked lists.
+            next(iter(records.values()))['section_collapsed'] = True
         for i, tab in enumerate(tabs):
             name = self.name_of(tab)
             if name is not None:
@@ -949,6 +987,7 @@ class _Spaces(QObject):
         self._parents.clear()
         self.heading_info.clear()
         self.members.clear()
+        self._section_closed = False
         if isinstance(data, list):
             defined = set()  # An implicit parent may have its own record later.
             for entry in data:
@@ -971,6 +1010,8 @@ class _Spaces(QObject):
                 defined.add(name)
                 self._ensure_path(name)
                 self.names[name] = entry.get('collapsed') is True
+                if entry.get('section_collapsed') is True:
+                    self._section_closed = True
                 for i in indices:
                     if type(i) is int and 0 <= i < len(tabs) and tabs[i].data.pinned:
                         self.members.setdefault(tabs[i], name)
@@ -1101,9 +1142,13 @@ def space_add(win_id, name: str):
 @cmdutils.register(maxsplit=0, no_cmd_split=True, no_replace_variables=True)
 @cmdutils.argument('win_id', value=cmdutils.Value.win_id)
 @cmdutils.argument('name', completion=_space_names)
-def space_toggle(win_id, name: str):
-    """Collapse or expand a folder without switching pages."""
-    _at(win_id).toggle(name)
+def space_toggle(win_id, name: str = None):
+    """Collapse or expand the Spaces section or one named folder without switching pages."""
+    spaces = _at(win_id)
+    if name is None:
+        spaces.toggle_section()
+    else:
+        spaces.toggle(name)
 
 
 @cmdutils.register(maxsplit=0, no_cmd_split=True, no_replace_variables=True)
