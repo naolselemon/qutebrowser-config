@@ -5,8 +5,6 @@ from pathlib import Path
 import tomllib
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
-from qutebrowser.qt.core import Qt
-from qutebrowser.qt.widgets import QApplication
 from qutebrowser.utils import objreg
 
 def _load_palette():
@@ -51,8 +49,6 @@ _zen_error = _palette['red']
 _zen_warning = _palette['yellow']
 _zen_success = _palette['green']
 
-# The native canvas matches the theme before document CSS can paint.
-c.colors.webpage.bg = _zen_bg
 c.colors.tabs.bar.bg = _zen_chrome
 c.colors.tabs.odd.bg = 'transparent'
 c.colors.tabs.even.bg = 'transparent'
@@ -155,18 +151,9 @@ c.colors.messages.error.fg = _zen_error
 c.colors.messages.error.border = _zen_error
 
 
-def _apply_scheme():
-    app = QApplication.instance()
-    if app is not None:
-        scheme = Qt.ColorScheme.Dark if _palette['mode'] == 'dark' else Qt.ColorScheme.Light
-        app.styleHints().setColorScheme(scheme)
-
-
-MainWindow._zen_theme_apply_scheme = staticmethod(_apply_scheme)
-_apply_scheme()
 for _window in tuple(objreg.window_registry.values()):
     for _name in ('_zen_chrome_retheme', '_zen_status_retheme',
-                  '_zen_command_retheme', '_zen_web_retheme', '_zen_toast_retheme',
+                  '_zen_command_retheme', '_zen_toast_retheme',
                   '_zen_download_retheme', '_zen_glance_retheme', '_zen_spaces_retheme',
                   '_zen_splits_retheme', '_zen_batch_retheme'):
         _refresh = getattr(MainWindow, _name, None)

@@ -19,5 +19,6 @@ __pycache__/
 !/config/theme/
 !/config/theme/*.py
 !/config/theme/palette.toml
-!/config/theme/website.css
-!/config/theme/website.js
+!/config/theme/site_appearance.js
+!/config/theme/site_palette.js
+!/config/theme/editor_fixes.js
