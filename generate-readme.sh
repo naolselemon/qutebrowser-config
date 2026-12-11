@@ -12,24 +12,34 @@ render() {
 
 # qutebrowser config
 
-Vertical tabs and split panes for [qutebrowser](https://qutebrowser.org/).
+Vertical tabs, split panes, and [Veto](#veto-commands), an optional ad blocker for [qutebrowser](https://qutebrowser.org/).
 
 <a name="one-minute-walkthrough"></a>
 <a name="walkthrough"></a>
 
 $tour
 
-**3:00 · 720p** · [Download MP4](assets/walkthrough.mp4?raw=1) · [Still frame](assets/walkthrough.webp) · [Install](#install-on-linux) · [Keybindings](#keybindings)
+**[Install on Linux](#install-on-linux)** · [Keybindings](#keybindings)
+
+<details>
+<summary>Walkthrough chapters and downloads · 3:00</summary>
 
 Chapters: [0:00 Stock browser]($chapters#t=0) · [0:03 Type a search]($chapters#t=3) · [0:51 Pin & file tabs]($chapters#t=51) · [1:57 Glance & split]($chapters#t=117) · [2:31 Sound & downloads]($chapters#t=151)
+
+[Download the 720p video](assets/walkthrough.mp4?raw=1) · [View a still frame](assets/walkthrough.webp)
+
+</details>
 MARKDOWN
     cat <<'MARKDOWN'
 
 ## Install on Linux
 
-Tested with **qutebrowser 3.7.0, Qt 6 WebEngine**. The config uses Python 3.11+ and qutebrowser’s internal APIs. Check `qutebrowser --version` before installing the config; Qt 5 and QtWebKit are not supported. Omarchy is optional.
+Tested with **qutebrowser 3.7.0** and **Qt 6 WebEngine**. Requires Python 3.11+; Omarchy is optional. Already have qutebrowser? [Preview the config](#2-preview-in-a-temporary-profile).
 
 ### 1. Install the browser
+
+<details>
+<summary>Choose your Linux distribution</summary>
 
 | Distribution | Install qutebrowser and Git |
 | :--- | :--- |
@@ -46,7 +56,7 @@ Tested with **qutebrowser 3.7.0, Qt 6 WebEngine**. The config uses Python 3.11+ 
 **Older packages:** [Ubuntu 24.04](https://packages.ubuntu.com/noble/qutebrowser) ships a Qt 5 build; [Debian 13](https://packages.debian.org/trixie/qutebrowser) ships 3.4.0, not the tested 3.7.0. If your release is behind, follow [qutebrowser’s virtualenv guide](https://qutebrowser.org/doc/install.html#tox) and use that environment’s `qutebrowser` for the steps below.
 
 <details>
-<summary><strong>NixOS</strong> — system packages or Home Manager</summary>
+<summary><strong>NixOS:</strong> system packages or Home Manager</summary>
 
 **System-wide:** Add the two packages to the existing list in `/etc/nixos/configuration.nix` (or your host’s flake module):
 
@@ -67,6 +77,8 @@ xdg.configFile."qutebrowser" = {
 ```
 
 Use only one owner for `config.py`: don’t also generate it with `programs.qutebrowser`. Back up any conflicting files, then run `home-manager switch` (or rebuild NixOS if it manages your home). **Skip step 3**; Home Manager links the files for you.
+
+</details>
 
 </details>
 
@@ -213,18 +225,18 @@ Replace `work` with your profile name. `qb` and `qb NAME` are local shortcuts, n
 
 ### Veto commands
 
-New profiles use stock blocking. [Set up Veto and its rule lists](docs/veto.md).
+New profiles use qutebrowser’s stock blocker. [Set up Veto](docs/veto.md#set-up-a-rule-list) to use your own rules or a subscribed list.
 
 | Command | Action |
 | :--- | :--- |
-| `:veto-status` · `:veto-why URL TYPE` | Show the active blocker · explain which rule matches. |
-| `:veto-adopt` / `:veto-stock` | Use installed Veto rules / return to stock across restarts. |
-| `:veto-on` / `:veto-off` | Enable / stop Veto for this session. Stock must be off to enable it. |
-| `:veto-pause` / `:veto-resume` | Pause / resume Veto on this hostname. |
-| `:veto-allow-once` | Allow one retry of the last denied popup or redirect. Repeat the click within 30 seconds. |
-| `:veto-update` · `:veto-subscriptions` | Fetch configured lists · show installed lists and the last result. |
-| `:veto-reload` · `:veto-rollback` | Apply local edits offline · restore the previous snapshot. |
-| `:veto-observe` · `:veto-observations` | Count matches without enforcing Veto · show the counts. |
+| `:veto-status` · `:veto-why URL TYPE` | See which blocker is active or why a rule matches. |
+| `:veto-adopt` / `:veto-stock` | Switch to Veto or back to stock across restarts. |
+| `:veto-on` / `:veto-off` | Enable or stop Veto for this session. Enabling it requires stock to be off. |
+| `:veto-pause` / `:veto-resume` | Pause or resume blocking on this site only. |
+| `:veto-allow-once` | Permit one retry of the last blocked popup or redirect. Repeat the click within 30 seconds. |
+| `:veto-update` · `:veto-subscriptions` | Download your lists or check what’s installed. |
+| `:veto-reload` · `:veto-rollback` | Apply local rule edits or restore the previous snapshot, both offline. |
+| `:veto-observe` · `:veto-observations` | Count rule matches without blocking them, then inspect the counts. |
 
 ### Extending the configuration
 
