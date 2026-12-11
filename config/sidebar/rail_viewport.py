@@ -3,15 +3,16 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from html import escape
-from math import exp
+from math import copysign, exp, inf
+from time import monotonic
 from weakref import ref
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt import sip
 from qutebrowser.qt.core import (
-    QElapsedTimer, QEvent, QObject, QRectF, QSignalBlocker, QTimer, Qt, QVariantAnimation,
+    QElapsedTimer, QEvent, QObject, QRectF, QSignalBlocker, QSize, QTimer, Qt, QVariantAnimation,
 )
-from qutebrowser.qt.gui import QColor, QPainter
+from qutebrowser.qt.gui import QColor, QInputDevice, QPainter
 from qutebrowser.qt.widgets import (
     QApplication, QLabel, QScrollBar, QStyle, QStyleOptionSlider, QTabWidget, QToolButton, QWidget,
 )
@@ -23,6 +24,9 @@ _LOOSE_TOP, _SHELF_TAIL, _PIN_GAP, _PIN_HEIGHT, _SPACES_HEADER, _FOLDER_HEADER =
 _PIN_PITCH = _PIN_HEIGHT + _PIN_GAP
 _TITLE_END = _SPACES_HEADER - 5  # Leave a paper gutter before the first scrolling heading.
 _PAGER_HEIGHT = 22
+_WHEEL_GAIN, _TOUCHPAD_GAIN = 10.8, 7.5
+_SPRING_RATE = 1 / 34.  # Per millisecond.
+_COAST_MS = 105.  # Release tail of a wheel burst; touchpads supply their own inertia.
 
 
 @dataclass
@@ -97,43 +101,48 @@ class _TabCompass(QToolButton):
     def __init__(self, view):
         super().__init__(view.bar)
         self._theme = None
+        self._inset = 0
         self.setAccessibleName('Return to current tab')
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.clicked.connect(view._return_to_current)
         self.installEventFilter(view)
 
     def place(self, glyph, boundary, folder):
         bar = self.parentWidget()
         theme = MainWindow._zen_theme_palette
-        if self._theme is not theme:
-            self._theme = theme
+        width = min(52, bar.width() - 14)
+        inset = max(0, (width - 38) // 2)
+        if self._theme is not theme or self._inset != inset:
+            self._theme, self._inset = theme, inset
             self.setStyleSheet(f'''
-                QToolButton {{ background: {theme['background']}; color: {theme['accent']};
-                              border: 1px solid {theme['accent']}; border-radius: 9px;
-                              padding: 0; font-size: 11px; font-weight: 600; }}
-                QToolButton:hover, QToolButton:pressed {{ background: {theme['selection']};
-                                                       color: {theme['foreground']}; }}''')
+                QToolButton {{ background: {theme['lighter_background']}; color: {theme['foreground']};
+                              border: 1px solid #58{theme['foreground'][1:]}; border-radius: 11px;
+                              padding: 0 0 0 {inset}px; font-size: 14px; font-weight: 600; }}
+                QToolButton:hover {{ background: {theme['selection']}; border-color: {theme['accent']}; }}
+                QToolButton:pressed {{ background: {theme['background']}; color: {theme['accent']}; }}''')
         index = bar.currentIndex()
         title = bar.page_title(index) or 'Current tab'
-        prefix = f'{glyph} {index + 1:02d}'
         description = f'Return to {title} (tab {index + 1})'
         if folder:
             description += f' at the closed folder {folder}'
         self.setAccessibleDescription(description)
         self.setToolTip(f'<qt>{escape(description)}</qt>')
-        fm = self.fontMetrics()
-        # Leave the slider gutter and the left-hand connector independently clickable.
-        available = min(155, bar.width() - 18, max(44, bar.width() * 2 // 3))
-        room = available - 14 - fm.horizontalAdvance(prefix + ' · ')
-        suffix = fm.elidedText(title, Qt.TextElideMode.ElideRight, room) if room > 15 else ''
-        caption = prefix + ' · ' + suffix if suffix else prefix
-        self.setText(caption.replace('&', '&&'))
-        width = min(available, fm.horizontalAdvance(caption) + 14)
-        height = min(max(21, fm.height() + 6), bar.height() - boundary)
-        pad = min(3, bar.height() - boundary - height)
-        left = bar._tab_widget().tabPosition() == QTabWidget.TabPosition.West
-        x = bar.width() - 14 - width if left else 14
+        # Use the icon already delivered to the tab bar, never WebEngine's
+        # favicon driver. A sleeping page keeps the same mark as its rail tile.
+        tab = bar._tab_widget().widget(index)
+        self.setIcon(MainWindow._zen_tab_logo(tab, bar.tabIcon(index)))
+        self.setText(glyph)
+        height = min(26, bar.height() - boundary)
+        size = 16 if width >= 40 else 12
+        self.setIconSize(QSize(size, size))
+        pad = min(5, bar.height() - boundary - height)
+        # Center the landmark like the reference. In a very narrow rail,
+        # keep the adjacent scrollbar gutter unobstructed on either side.
+        center = (bar.width() - width) // 2
+        west = bar._tab_widget().tabPosition() == QTabWidget.TabPosition.West
+        x = min(center, bar.width() - width - 14) if west else max(center, 14)
         y = bar.height() - height - pad if glyph == '↓' else boundary + pad
         self.setGeometry(x, y, width, height)
         self.show()
@@ -269,6 +278,17 @@ class _RailViewport(QObject):
         self._full_rail = None
         self._follow_current = True  # Explicit scrolling/paging wins until selection changes.
         self._target = self._position = 0.0
+        # Logical position/target never leave the scroll range. Only the body
+        # gets the resisted edge extension, including its paint and hit geometry.
+        self._pull = self._pull_target = self._velocity = 0.
+        self._edge_cap = 0.
+        self._cancel_coast()
+        self._drawn = 0
+        self._touching = False
+        self._release = QTimer(self)
+        self._release.setSingleShot(True)
+        self._release.setInterval(110)  # Wheels without an explicit ScrollEnd.
+        self._release.timeout.connect(self._release_edge)
         self._clock = QElapsedTimer()
         self._motion = QTimer(self)
         self._motion.setTimerType(Qt.TimerType.PreciseTimer)
@@ -312,7 +332,7 @@ class _RailViewport(QObject):
         return max(0, self._boundary - 13)
 
     def body_shift(self):
-        return self._removed + self.offset
+        return self._removed + self._drawn
 
     def loose_shift(self):
         return self._start * _PIN_PITCH
@@ -328,6 +348,7 @@ class _RailViewport(QObject):
 
     def begin_folder_focus(self):
         """Bookmark the full rail before projection, never the previous focus."""
+        self._cancel_edge()
         if self._full_rail is None:
             anchor = self.bar._zen_first_body_item() if self.bar.vertical and self.offset else None
             folder = None
@@ -358,6 +379,7 @@ class _RailViewport(QObject):
 
     def remember_folder_place(self, renamed=None):
         # Folder edits alone take a snapshot. No bookkeeping on wheel or paint.
+        self._cancel_edge()
         if self._full_rail is not None and renamed is not None:
             self._full_rail.rekey(renamed)
         if self.bar.vertical and self.offset:
@@ -525,6 +547,7 @@ class _RailViewport(QObject):
                 self._pager.hide()
             self._start = self._capacity = self._rows = 0
             self._cabinet = self._boundary = self._removed = self._limit = 0
+            self._edge_cap = 0.
             self._active_band = self._active_page = self._active_folder = None
             self._sync_compass()
             self._jump(0)
@@ -564,7 +587,11 @@ class _RailViewport(QObject):
         self._cabinet = cabinet - self._removed
         self._boundary = fixed - self._removed
         self._limit = max(0, end - self._removed - height)
+        # A short list can yield without acquiring a logical scroll range.
+        # Keep at least half of a lone row on screen; a fixed-only shelf stays put.
+        self._edge_cap = max(0., min(32., (height - self._boundary) * .12, (end - fixed) * .5))
         self._start = min(self._start, rows - 1) // capacity * capacity if capacity else 0
+        strips_changed = spaces.before is not self._indexed_before
         self._index_strips(spaces)
         if not folders:
             self._tail = fixed
@@ -572,11 +599,15 @@ class _RailViewport(QObject):
             self._tail = self.heading_strip_top(None, self.band(spaces.last))
         else:
             self._tail = cabinet + _SPACES_HEADER + _FOLDER_HEADER * len(spaces.before[spaces.first])
+        if not self._edge_cap:
+            self._jump(0)
+        elif strips_changed or old_boundary != self._boundary or old_limit != self._limit or anchor is not None:
+            self._cancel_edge()
         self._locate_current()
         if anchor is not None:
             self._follow_current = False
             self._restore_folder_place(anchor)
-        if self._target > self._limit or self.offset > self._limit:
+        if self._target > self._limit or self._position > self._limit:
             self._jump(min(self._target, self._limit))
         # A queued duplicate layout must not pull a restored bookmark to a
         # tab selected while focused. Follow future selections and reflows.
@@ -611,6 +642,7 @@ class _RailViewport(QObject):
     def turn_page(self, direction):
         start = self._start + direction * self._capacity
         if 0 <= start < self._rows:
+            self._cancel_edge()
             self._follow_current = False
             self._start = start
             self._place_pager()
@@ -647,7 +679,7 @@ class _RailViewport(QObject):
         else:
             rect = bar._zen_rail_rect(index)
             if not rect.isEmpty():
-                self._active_band = rect.top() + self.offset, rect.bottom() + 1 + self.offset
+                self._active_band = rect.top() + self._drawn, rect.bottom() + 1 + self._drawn
 
     def _sync_compass(self, force=False):
         glyph = None
@@ -671,6 +703,7 @@ class _RailViewport(QObject):
             self._compass.hide()
 
     def _return_to_current(self):
+        self._cancel_edge()
         self._locate_current()
         self._reveal(glide=True)
         self._sync_compass()
@@ -702,13 +735,17 @@ class _RailViewport(QObject):
         self.inlet_activity = 0.
 
     def _move(self, value):
-        self._position = value
-        offset = round(value)
+        self._position = max(0., min(value, self._limit))
+        self._pull = value - self._position
+        offset = round(self._position)
         if offset != self.offset:
             self.offset = offset
             if self._handle is not None and offset <= self._handle.maximum():
                 self._handle.setValue(offset)
             self._sync_compass()
+        drawn = round(value)
+        if drawn != self._drawn:
+            self._drawn = drawn
             spaces = getattr(self.bar, '_zen_spaces', None)
             changed = self._sync_header(spaces)
             top = self._boundary
@@ -724,13 +761,29 @@ class _RailViewport(QObject):
                     self._stop_inlet()
             self.bar.update(0, top, self.bar.width(), max(0, self.bar.height() - top))
 
+    def _cancel_coast(self):
+        self._carry = 0.
+        self._last_notch = -inf
+
+    def _resist(self, travel, held=0.):
+        cap = self._edge_cap
+        return copysign(cap - (cap - held) * exp(-(abs(travel) - held) / (cap * 2.5)), travel)
+
     def _jump(self, value):
+        self._cancel_coast()
         self._motion.stop()
+        self._release.stop()
+        self._touching = False
+        self._pull_target = self._velocity = 0.
         self._target = max(0, min(value, self._limit))
         self._move(self._target)
 
+    def _cancel_edge(self):
+        if self._pull or self._pull_target:
+            self._jump(self._position)
+
     def scroll_by(self, delta):
-        """Drag or direct pixel input: move the body immediately, positive towards its end."""
+        """Drag autoscroll is a bounded seek, not an elastic wheel gesture."""
         before = self.offset
         if delta:
             self._follow_current = False
@@ -738,14 +791,53 @@ class _RailViewport(QObject):
         return self.offset != before
 
     def _advance(self):
-        # Retarget without restarting an animation on every high-resolution
-        # wheel pulse. Use elapsed time so a busy UI doesn't slow the gesture.
-        weight = exp(-self._clock.restart() / 43)
-        value = self._target + (self._position - self._target) * weight
-        if abs(self._target - value) < .5:
-            self._jump(self._target)
+        # Exact critically damped spring over one frame. Same-direction pulses
+        # preserve speed; a stalled window doesn't catch up in a single leap.
+        dt = min(32, self._clock.restart())
+        if self._carry:
+            # Feed a decaying distance into the existing glide, not a second
+            # timer or a delayed release impulse. New input can catch it immediately.
+            rest = self._carry * exp(-dt / _COAST_MS)
+            if abs(rest) < .5:
+                rest = 0.
+            value = self._target + self._carry - rest
+            target = max(0., min(value, self._limit))
+            if target != value:
+                self._pull_target = self._resist(value - target + rest)
+                rest = 0.
+            self._target, self._carry = target, rest
+        target = self._target + self._pull_target
+        error = self._position + self._pull - target
+        rate = _SPRING_RATE
+        slope = self._velocity + rate * error
+        decay = exp(-rate * dt)
+        remaining = (error + slope * dt) * decay
+        if abs(remaining) < .18 or remaining * error <= 0:
+            if not self._carry:
+                self._motion.stop()
+            self._velocity = 0.
+            self._move(target)
         else:
-            self._move(value)
+            self._velocity = (self._velocity - rate * slope * dt) * decay
+            self._move(target + remaining)
+        if self._pull and self._pull_target and not self._touching and not self._release.isActive():
+            self._release.start()
+
+    def _animate(self):
+        distance = (self._target - self._position) + (self._pull_target - self._pull)
+        if self._velocity * distance <= 0:
+            self._velocity = 0.
+        if not distance:
+            self._motion.stop()
+        elif not self._motion.isActive():
+            self._clock.start()
+            self._motion.start()
+
+    def _release_edge(self):
+        if self._pull_target:
+            self._release.stop()
+            self._pull_target = 0.
+            self._animate()
 
     def _motion_changed(self, enabled):
         if not enabled:
@@ -760,37 +852,113 @@ class _RailViewport(QObject):
             self.bar.update(0, self._cabinet, self.bar.width(), self.bar.height() - self._cabinet)
 
     def _glide_to(self, value):
+        self._cancel_coast()
+        self._release.stop()
+        self._touching = False
+        self._pull_target = 0.
         self._target = max(0, min(value, self._limit))
         if not self._preference or not self._preference.enabled:
             self._jump(self._target)
-        elif self._target != self._position and not self._motion.isActive():
-            self._clock.start()
-            self._motion.start()
+        else:
+            self._animate()
+
+    def _wheel_step(self, delta, direct, momentum):
+        if not self._edge_cap:
+            return
+        self._follow_current = False
+        if not self._preference or not self._preference.enabled:
+            self._jump(self._position + delta)
+            return
+        current = self._position + self._pull
+        if momentum and (current <= 0 and delta < 0 or current >= self._limit and delta > 0):
+            # Native inertia has reached its stop. Don't repeatedly kick our
+            # recoil with the platform's diminishing tail of outward samples.
+            # ScrollMomentum releases any existing extension below.
+            return
+        base = current if direct else self._target + self._pull_target
+        self._carry = 0.
+        if direct:
+            self._last_notch = -inf
+        if (base - current) * delta < 0:
+            base = current  # Never pay down the previous direction's queued notches.
+        value = base + delta
+        body = max(0, self.bar.height() - self._boundary)
+        if not direct:
+            now = monotonic()
+            gap, self._last_notch = now - self._last_notch, now
+            burst = gap < .12 and (base - current) * delta > 0
+            # Bound *pending* travel rather than throttling successive painted frames.
+            lead = max(min(abs(delta), 680.), min(1440., 2.1 * body))
+            value = max(current - lead, min(current + lead, value))
+            if burst and 0 < value < self._limit and not self._pull:
+                # Project only the latest cadence; don't stack one flick per tick.
+                room = max(0., 3.25 * body - abs(value - current))
+                self._carry = copysign(min(room, 1200., abs(delta) * min(2.4, .105 / max(.016, gap))), delta)
+        self._target = max(0., min(value, self._limit))
+        self._pull_target = value - self._target
+        if self._pull_target * delta > 0:
+            # Compress outward travel only; reversal stays direct.
+            held = max(0., copysign(1., delta) * (base - self._target))
+            self._pull_target = self._resist(self._pull_target, held)
+        if direct:
+            self._motion.stop()
+            self._velocity = 0.
+            self._move(self._target + self._pull_target)
+        else:
+            if not self._pull and not self._pull_target:
+                # Launch toward the new notch immediately, including on reversal.
+                # A resisted edge and its recoil still use the unassisted spring.
+                self._velocity = 1.45 * (self._target - current) * _SPRING_RATE
+            self._animate()
+        if self._pull_target and self._pull and not self._touching:
+            self._release.start()
+        else:
+            self._release.stop()
 
     def _wheel(self, event):
         if self.stations is not None:
             self.stations.cancel_press()
-        pixels = event.pixelDelta()
-        if self._handle is not None and self._handle.isVisible() and (pixels.y() or event.angleDelta().y()):
-            self._handle.flash()
-        if not pixels.isNull():
-            self.scroll_by(-pixels.y())  # Trackpads already supply timed pixels/inertia.
-        elif (angle := event.angleDelta().y()):
-            delta = -angle / 120 * QApplication.wheelScrollLines() * self.bar.fontMetrics().height()
-            self._follow_current = False
-            # Accumulate notches in the same direction. A reversal cancels
-            # untravelled distance without restarting the frame timer.
-            base = self._target
-            if (base - self._position) * delta < 0:
-                base = self._position
-            self._glide_to(base + delta)
+        pixels, angle, phase = event.pixelDelta(), event.angleDelta().y(), event.phase()
+        momentum = phase == Qt.ScrollPhase.ScrollMomentum
+        if phase == Qt.ScrollPhase.ScrollBegin:
+            # A new finger contact catches the presented surface. If the
+            # platform reports phases, hold a stationary pull until lift.
+            self._cancel_coast()
+            self._touching = True
+            self._release.stop()
+            self._motion.stop()
+            self._velocity = 0.
+            self._target, self._pull_target = self._position, self._pull
+        elif phase != Qt.ScrollPhase.ScrollUpdate:
+            self._touching = False
+        if pixels.y() or (pixels.isNull() and angle):
+            if self._handle is not None and self._handle.isVisible():
+                self._handle.flash()
+            # Some backends send a small pixel delta alongside a full mouse
+            # detent. Only the latter expresses the user's wheel-line setting.
+            if pixels.y() and not (angle and phase == Qt.ScrollPhase.NoScrollPhase
+                                   and event.pointingDevice().type() == QInputDevice.DeviceType.Mouse):
+                self._wheel_step(-pixels.y() * _TOUCHPAD_GAIN, True, momentum)
+            else:
+                lines = -angle / 120 * QApplication.wheelScrollLines()
+                delta = lines * self.bar.fontMetrics().height() * _WHEEL_GAIN
+                if delta:
+                    self._wheel_step(delta, momentum, momentum)
+        if momentum or phase == Qt.ScrollPhase.ScrollEnd:
+            self._release_edge()
         event.accept()  # Even at an edge: never pass the gesture to native tab switching.
         return True
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if kind == QEvent.Type.Wheel and self.bar.vertical:
-            return self._wheel(event)
+        wheel = kind == QEvent.Type.Wheel
+        handle_button = watched is self._handle and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease)
+        if (wheel or handle_button) and self.bar.vertical:
+            peek = getattr(self.bar, '_zen_tab_peek', None)
+            if peek is not None:
+                peek.pause_hover(event.globalPosition().toPoint(), held=kind == QEvent.Type.MouseButtonPress)
+            if wheel:
+                return self._wheel(event)
         if watched is self.bar:
             if kind in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.LayoutRequest,
                         QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange):
@@ -803,6 +971,7 @@ class _RailViewport(QObject):
     def dispose(self):
         self._layout.stop()
         self._motion.stop()
+        self._release.stop()
         self._stop_inlet()
         if self.stations is not None:
             self.stations.dispose()

@@ -141,8 +141,8 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 ### Spaces and subfolders
 
 - **Reveal the sidebar:** In compact mode, hover at the left window edge. Move back onto the page or click a tab to hide the sidebar. Folding folders or marking tabs keeps it open.
-- **Navigate:** Scroll or drag the edge handle. Click a folder station to jump there, **Spaces** to return to the top, or the offscreen tab’s arrow and title to reveal the current tab. None of these switches pages.
-- **Scroll:** Tabs slide under the Spaces divider while the rail moves. Its opening closes when you stop, even with a tab partway underneath.
+- **Navigate:** Scroll or drag the edge handle. Click a folder station to jump there, **Spaces** to return to the top, or the small favicon and arrow to reveal the current tab. None of these switches pages.
+- **Scroll:** Spin the wheel to coast, or drag the edge handle. The selected tab stays selected. When scrolling settles, the row under the pointer highlights without opening a preview. Loose pins stay put; short lists stretch too. Reduced motion skips coast and stretch.
 - **Peek or file:** Hover over a folded folder’s **count** to see its tabs. While dragging a pin, hold over a folded folder to open it temporarily. Drop on the heading to append or at the slot marker to choose a position; <kbd>Esc</kbd> cancels the drag.
 - **Sound in a folded Space:** Click the speaker beside the count to see and mute audible tabs in that folder or its subfolders. The speaker disappears when the folder is quiet.
 
