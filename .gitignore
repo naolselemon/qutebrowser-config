@@ -18,6 +18,8 @@ __pycache__/
 !/config/research/*.py
 !/config/ui/
 !/config/ui/*.py
+!/config/ui/aurora_search/
+!/config/ui/aurora_search/*.py
 !/config/ui/capillary.png
 !/config/theme/
 !/config/theme/*.py

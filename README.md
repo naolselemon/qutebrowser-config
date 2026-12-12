@@ -112,9 +112,11 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 ### Browse
 
+> **Aurora** — *Find clarity in the chaos.*
+
 | Keys | Action |
 | :--- | :--- |
-| <kbd>o</kbd> / <kbd>O</kbd> | Open Aurora here / in a new tab. Search the web, switch tabs, or find saved and visited pages. |
+| <kbd>o</kbd> / <kbd>O</kbd> | Open Aurora here / in a new tab. Search the web or find tabs, bookmarks and history. Try `gthb` for GitHub. |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit this URL / start a new tab. Also works in insert mode. |
 | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
 | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |

@@ -51,11 +51,12 @@ class _Aurora(MainWindow._zen_aurora_view):
         current = self.browser.widget.currentWidget()
         self.frozen = current is None or current.navigation_blocked()
         self.destination = 'tab' if tab or self.frozen else 'here'
-        self.engine = 'DEFAULT'
+        self._show_engine('DEFAULT')
         self.scope = scope
         self.menu = None
         self._fill = False
         self.catalog = MainWindow._zen_aurora_catalog(window)
+        self._warming = None
         self.online = MainWindow._zen_aurora_suggestions(window, self._suggested)
         self.engine_button.clicked.connect(self._choose_engine)
         self.destination_button.clicked.connect(self._choose_destination)
@@ -80,11 +81,11 @@ class _Aurora(MainWindow._zen_aurora_view):
             self.dismiss()
 
     def _config_changed(self, name):
-        if name in ('url.searchengines', 'url.auto_search', 'url.open_base_url'):
+        if name in ('url.searchengines', 'url.auto_search', 'url.open_base_url', 'completion.web_history.max_items'):
             if self.menu:
                 self.menu.close()
-            if self.engine not in runtime_config.val.url.searchengines:
-                self.engine = 'DEFAULT'
+            if name == 'url.searchengines':
+                self._show_engine(self.engine if self.engine in runtime_config.val.url.searchengines else 'DEFAULT')
             self.refresh()
 
     def dismiss(self, *_):
@@ -136,8 +137,15 @@ class _Aurora(MainWindow._zen_aurora_view):
         engines = runtime_config.val.url.searchengines
         self._menu(self.engine_button, ((key, *_engine(key)) for key in engines), self.engine, self._set_engine)
 
-    def _set_engine(self, key):
+    def _show_engine(self, key):
         self.engine = key
+        self._engine_name, icon = _engine(key)
+        self.engine_button.setIcon(icon)
+        self.engine_button.setToolTip(f'{self._engine_name} (Alt+E)')
+        self.engine_button.setAccessibleDescription(self._engine_name)
+
+    def _set_engine(self, key):
+        self._show_engine(key)
         self.scope = 'all'
         self.refresh()
 
@@ -160,26 +168,41 @@ class _Aurora(MainWindow._zen_aurora_view):
         self.scope = scope
         self.refresh()
 
+    def _loaded(self):
+        self._warming = None
+        # A late startup index must not move an active selection or click.
+        if (self.host._zen_aurora is self and self.destination != 'private'
+                and not objects.qapp.mouseButtons() and not self.results.verticalScrollBar().value()
+                and (self.selected() is None or self.scope == 'all' and self.results.currentIndex().row() == 0)):
+            self.refresh()
+
     def refresh(self, edit=None):
         self.online.cancel()
         raw = self.field.text().lstrip()
         # A complete native engine token becomes a selector, not part of the query.
         token, sep, rest = raw.partition(' ')
         if edit is not None and self.scope == 'all' and sep and token in runtime_config.val.url.searchengines:
-            self.engine = token
+            self._show_engine(token)
             raw = rest.lstrip()
             self.field.setText(raw)
         self.query = raw.strip()
-        name, icon = _engine(self.engine)
-        self.engine_button.setIcon(icon)
-        self.engine_button.setToolTip(f'{name} (Alt+E)')
-        self.engine_button.setAccessibleDescription(name)
-        self.destination_button.setText(_DESTINATIONS[self.destination])
-        self.destination_button.setToolTip(f'{self.destination_button.text()} (Alt+D)')
-        self.destination_button.setAccessibleDescription(self.destination_button.text())
+        destination = _DESTINATIONS[self.destination]
+        if destination != self.destination_button.text():
+            self.destination_button.setText(destination)
+            self.destination_button.setToolTip(f'{destination} (Alt+D)')
+            self.destination_button.setAccessibleDescription(destination)
         self.field.setPlaceholderText({'all': 'Search or enter an address', 'tabs': 'Find an open tab',
                                        'bookmarks': 'Find a bookmark', 'history': 'Search history'}[self.scope])
         private = self.browser.is_private or self.destination == 'private'
+        history_ready = not private
+        if history_ready:
+            store = MainWindow._zen_aurora_library.history
+            history_ready = not store.warming
+            if not history_ready and self._warming is not store:
+                # Never drain a startup scan from a keystroke. Keep the web
+                # action, live tabs and saved pages available in the meantime.
+                self._warming = store
+                store.loaded.connect(self._loaded, Qt.ConnectionType.SingleShotConnection)
         self.actions = []
         if self.scope == 'all':
             if not self.query:
@@ -188,14 +211,15 @@ class _Aurora(MainWindow._zen_aurora_view):
             elif _address(self.query):
                 self.actions.append(_Action('open', 'Open ' + self.query, 'Open '))
             else:
-                prefix = f'Search {name} for '
+                prefix = f'Search {self._engine_name} for '
                 self.actions.append(_Action('search', f'{prefix}“{self.query}”', prefix))
                 if not private:
-                    for term in self.catalog.recent(self.query, self.engine):
-                        self.actions.append(self._term('recent', term))
+                    if history_ready:
+                        for term in self.catalog.recent(self.query, self.engine):
+                            self.actions.append(self._term('recent', term))
                     if edit is not None and not self.query.startswith(':'):
                         self.online.request(self.query, self.engine)
-        self.pages = self.catalog.pages(self.query, self.scope)
+        self.pages = self.catalog.pages(self.query, self.scope, use_history=history_ready)
         self._populate()
 
     def _term(self, kind, text):
@@ -225,14 +249,18 @@ class _Aurora(MainWindow._zen_aurora_view):
         rows.extend(self.pages)
         if not rows:
             empty = 'No matches' if self.query else 'Nothing here yet'
-            if self.scope == 'history' and self.browser.is_private:
+            if self.scope == 'history' and (self.browser.is_private or self.destination == 'private'):
                 empty = 'History is unavailable in private windows'
             rows.append(_Action('empty', empty))
         self.model.replace(rows)
         self.fit()
-        self.results.scrollToTop()
-        if rows[0].kind != 'empty':
+        if self.results.verticalScrollBar().value():
+            self.results.scrollToTop()
+        if rows[0].kind != 'empty' and self.results.currentIndex().row() != 0:
             self.select(0)
+        else:
+            # The current index may survive a change from Search to Open.
+            self.update_footer()
 
     def _move(self, delta):
         items = self.model.items
@@ -370,6 +398,7 @@ def _retheme(window):
     panel = getattr(window, '_zen_aurora', None)
     if panel and panel is not getattr(window, '_zen_commands', None):
         panel.retheme()
+        panel._show_engine(panel.engine)
         panel.fit()
 
 

@@ -147,7 +147,8 @@ def exercise():
         pick(panel.engine_button, 'Google')
         type_query(panel, 'northern lights')
         assert panel.selected().title == 'Search Google for “northern lights”'
-        assert [r.kind for r in panel.model.items[:7]] == ['search', 'recent', 'recent', 'heading', 'tab', 'bookmark', 'history']
+        assert [r.kind for r in panel.model.items[:4]] == ['search', 'recent', 'recent', 'heading']
+        assert {r.kind for r in panel.pages} == {'tab', 'bookmark', 'history'}
         QTest.mouseMove(handle, pos=QPoint(10, 10))
         QTest.qWait(120)
         if capture:
@@ -174,6 +175,8 @@ def exercise():
         if capture:
             assert win.grab().save(str(Path(capture).with_suffix('.narrow.png')))
         click(panel.filters['tabs'])
+        type_query(panel, 'nrthrn lghts')
+        assert panel.selected().tab is page
         tabs.tab_bar().moveTab(tabs.indexOf(page), 0)
         press(key.Key_Return)
         until(lambda: tabs.currentWidget() is page and not current(), 'Reorder retargeted tab switch')
@@ -237,6 +240,9 @@ def exercise():
             run('aurora')
             panel = palette()
             pick(panel.destination_button, destination)
+            if private:
+                type_query(panel, 'northern lights')
+                assert not any(r.kind in ('recent', 'history') for r in panel.model.items)
             type_query(panel, 'new window query')
             previous = list(win.status.cmd.history.history)
             press(key.Key_Return)
@@ -254,7 +260,31 @@ def exercise():
         panel = palette()
         QTest.mouseClick(handle, left, pos=QPoint(4, 4))
         assert not current(), 'Click outside did not cancel'
+        # Type during a reload, before the idle scan can finish. The pending
+        # search must use the latest text and keep its original web action.
+        for i in range(160):
+            history.web_history.add_url(QUrl(f'https://example.invalid/aurora/{i}'), f'Nightfall {i}')
         run('config-source')
+        run('aurora')
+        panel = palette()
+        type_query(panel, 'nghtfll')
+        until(lambda: len(panel.pages) == 160, 'Late history did not populate the active query')
+        assert panel.selected().kind == 'search' and panel.field.text() == 'nghtfll'
+        press(key.Key_Up)
+        assert panel.selected() is panel.pages[-1]
+        until(lambda: panel.results.visualRect(panel.results.currentIndex()).intersects(panel.results.viewport().rect()),
+              'Wrapping to the last search result did not scroll it into view')
+        # Even when the results stay identical, an edit after wrapping must
+        # return to the web action, not leave a hidden history target selected.
+        press(key.Key_Space)
+        assert panel.selected().kind == 'search' and panel.results.verticalScrollBar().value() == 0
+        type_query(panel, 'zzunmatched')
+        assert panel.selected().kind == 'search'
+        QTest.keyClicks(panel.field, '.invalid')
+        assert panel.selected().kind == 'open'
+        type_query(panel, 'zzunmatched')
+        assert panel.selected().kind == 'search'
+        press(key.Key_Escape)
         run('aurora --switch')
         panel = palette()
         assert panel.filters['tabs'].isChecked()

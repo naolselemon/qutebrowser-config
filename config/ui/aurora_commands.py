@@ -982,7 +982,7 @@ class _Commands(MainWindow._zen_aurora_palette):
 
     def _hints(self):
         model = self.results.model()
-        return 'Run', not self.results.isHidden() and model is not None and model.count()
+        return 'Run', not self.results.isHidden() and model is not None and bool(model.count())
 
     def _trailing(self):
         if self.scope == 'find':
