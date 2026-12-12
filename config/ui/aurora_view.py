@@ -210,28 +210,28 @@ class _Rows(QAbstractListModel):
                 and a.url == b.url and a.detail == b.detail and a.icon.cacheKey() == b.icon.cacheKey())
 
     def replace(self, items):
-        # Reset only when row geometry or selectability changes. A reset
-        # discards the selection and makes Qt lay out every result again.
+        # One publication per edit. Reserve a reset (and full result
+        # layout) for changes in row count, geometry or selectability.
         old = self.items
-        if len(old) != len(items) or any(
-                a.kind != b.kind and (a.kind in _INERT or b.kind in _INERT or
-                                      _HEIGHTS.get(a.kind) != _HEIGHTS.get(b.kind))
-                for a, b in zip(old, items)):
-            self.beginResetModel()
-            self.items = items
-            self.endResetModel()
-            return
-        self.items = items
-        first = None
-        for row, (a, b) in enumerate(zip(old, items)):
-            if not self._unchanged(a, b):
+        if len(old) == len(items):
+            first = None
+            for row, (a, b) in enumerate(zip(old, items)):
+                if self._unchanged(a, b):
+                    continue
+                if a.kind != b.kind and (a.kind in _INERT or b.kind in _INERT or
+                                         _HEIGHTS.get(a.kind) != _HEIGHTS.get(b.kind)):
+                    break
                 if first is None:
                     first = row
-            elif first is not None:
-                self.dataChanged.emit(self.index(first), self.index(row - 1))
-                first = None
-        if first is not None:
-            self.dataChanged.emit(self.index(first), self.index(len(items) - 1))
+                last = row
+            else:
+                self.items = items
+                if first is not None:
+                    self.dataChanged.emit(self.index(first), self.index(last))
+                return
+        self.beginResetModel()
+        self.items = items
+        self.endResetModel()
 
 
 class _Results(QListView):
@@ -567,6 +567,10 @@ class _View(_Palette):
         self.results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.results.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.results.setEditTriggers(QListView.EditTrigger.NoEditTriggers)
+        # A changed block larger than the viewport is cheaper to repaint
+        # than testing Qt's default 200 indexes for visibility one by one.
+        if hasattr(self.results, 'setUpdateThreshold'):  # Qt 6.9+
+            self.results.setUpdateThreshold(_MAX_RESULTS // _ROW + 1)
         self.model = _Rows(self)
         self.results.setModel(self.model)
         self.painter = _ResultPainter(self)

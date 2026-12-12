@@ -1,8 +1,5 @@
 """Profile-local, bounded projections of qutebrowser's two history tables."""
 from bisect import bisect_left, bisect_right, insort
-from collections import Counter
-from heapq import nsmallest
-from itertools import islice
 import time
 
 from qutebrowser.config import config
@@ -10,11 +7,12 @@ from qutebrowser.misc import sql
 from qutebrowser.qt.core import QObject, QTimer, QUrl, pyqtSignal
 from qutebrowser.utils import message
 
-from .index import Index
+from .index import Document, RankedIndex
 
 
 _WINDOW = 8192
-_BATCH = 64
+_BATCH = 48
+_VISIT_BANDS = (2, 4, 8, 16)
 _AGE_BANDS = (3600, 86400, 7 * 86400, 30 * 86400)
 ENCODED = QUrl.UrlFormattingOption.RemovePassword | QUrl.ComponentFormattingOption.FullyEncoded
 
@@ -26,8 +24,10 @@ class _Recent:
     high-water mark. A deletion can free the highest rowid, so lower the
     watermark before the next insert and refill the vacated tail from SQL.
     """
-    def __init__(self, db, table, columns, limit):
-        self.db, self.table, self.columns = db, table, columns
+    def __init__(self, db, table, stamp, extra, limit):
+        self.db, self.table, self.stamp = db, table, stamp
+        self.select = f'SELECT {stamp}, {extra}, rowid, url FROM {table}'
+        self.seek = None
         self.limit = limit
         self.order = []
         self.high = None
@@ -43,40 +43,57 @@ class _Recent:
         if len(self.order) < self.limit:
             self.loading = True
 
-    def _rows(self, clause, **values):
-        query = self.db.query(f'SELECT {self.columns}, rowid, url FROM {self.table} {clause}').run(**values)
+    def _page(self, size):
+        order = 'ORDER BY 1 DESC, rowid DESC LIMIT :size'
+        if not self.order:
+            return self.db.query(f'{self.select} {order}').run(size=size)
+        if self.seek is None:
+            # HistoryAtimeIndex and CompletionHistoryAtimeIndex both end
+            # in SQLite's implicit rowid. A tuple comparison seeks only by
+            # time; split the ranges to seek within even very large ties.
+            self.seek = self.db.query(
+                f'{self.select} WHERE {self.stamp} = :stamp AND rowid < :seq '
+                f'UNION ALL {self.select} WHERE {self.stamp} < :stamp {order}')
+        stamp, seq, _ = self.order[-1]
+        return self.seek.run(stamp=-stamp, seq=-seq, size=size)
+
+    @staticmethod
+    def _rows(query):
         rows = query.query
         value = rows.value
         while rows.next():
             # Timestamp and rowid descending, including multiple visits in a second.
             yield (-value(0), -value(2), value(3)), value(1)
+        rows.finish()
 
     def advance(self):
         if self.high is None:
             self.high = self._maximum()
             self.dirty = False
+        budget = _BATCH
         if self.dirty:
-            count = 0
-            for row, extra in self._rows('WHERE rowid > :seq ORDER BY rowid LIMIT :size',
-                                         seq=self.high, size=_BATCH):
+            delta = self.db.query(f'{self.select} WHERE rowid > :seq ORDER BY rowid LIMIT :size')
+            for row, extra in self._rows(delta.run(seq=self.high, size=budget)):
                 self.high = -row[1]
                 self.update(row, extra)
-                count += 1
-            self.dirty = count == _BATCH
+                budget -= 1
+            self.dirty = not budget
             if self.dirty:
                 return
         if self.loading:
-            size = min(_BATCH, self.limit - len(self.order))
+            size = min(budget, self.limit - len(self.order))
             end = len(self.order) + size
-            for row, extra in self._rows('ORDER BY 1 DESC, rowid DESC LIMIT :size OFFSET :offset',
-                                         size=size, offset=len(self.order)):
-                self.order.append(row)
-                self.add(row, extra)
+            if size:
+                for row, extra in self._rows(self._page(size)):
+                    self.order.append(row)
+                    self.add(row, extra)
             self.loading = len(self.order) == end and end < self.limit
+            if not self.loading:
+                self.seek = None
 
     def update(self, row, extra):
-        # While warming, the unread suffix is still in SQLite. Don't insert
-        # an older row into the middle of that suffix or skip it via OFFSET.
+        # The next seek starts at the current tail, including any deletes
+        # or replacements. Leave older inserts in SQLite for that scan.
         bounded = self.loading or len(self.order) == self.limit
         tail = self.order[-1] if self.order else None
         if bounded and (tail is None or row > tail):
@@ -90,15 +107,15 @@ class _Recent:
 
 class _Completions(_Recent):
     def __init__(self, db, limit):
-        super().__init__(db, 'CompletionHistory', 'last_atime, title', limit)
-        self.positions = {}
-        self.index = Index()
-        self.priority = {}
-        self.by_score = []
+        super().__init__(db, 'CompletionHistory', 'last_atime', 'title', limit)
+        # Qt owns the chronological view and keyed scores for live tabs.
+        # The worker indexes the same immutable documents, not another copy.
+        self.entries = {}
+        self.index = RankedIndex()
         self.changed = set()
 
     def update(self, row, title):
-        if row[2] in self.positions:
+        if row[2] in self.entries:
             if len(self.order) == self.limit:
                 self.loading = True
             self.remove_url(row[2])
@@ -106,43 +123,26 @@ class _Completions(_Recent):
 
     def add(self, row, title):
         key = row[2]
-        self.positions[key] = row
         url = QUrl(key)
-        self.index.put(key, title or url.host() or key, url.toString(ENCODED))
+        encoded = url.toString(ENCODED)
+        doc = Document(key, title or url.host() or key, key if encoded == key else encoded)
+        self.entries[key] = (0, row[0], row[1], doc)
         self.changed.add(key)
 
     def drop(self, row):
-        del self.positions[row[2]]
-        self._unrank(self.index.docs[row[2]])
-        self.index.remove(row[2])
+        del self.entries[row[2]]
+        self.changed.add(row[2])
 
     def remove_url(self, key):
-        old = self.positions.get(key)
+        old = self.entries.get(key)
         if old is not None:
-            self.drop(self.order.pop(bisect_left(self.order, old)))
-
-    def _unrank(self, doc):
-        old = self.priority.pop(doc, None)
-        if old is not None:
-            self.by_score.pop(bisect_left(self.by_score, old))
-
-    def rank(self, doc, weight, stamp, seq):
-        self._unrank(doc)
-        # The native rowid is unique: comparison never reaches the document.
-        entry = self.priority[doc] = (weight, stamp, seq, doc)
-        insort(self.by_score, entry)
-
-    def best(self, group, count):
-        if len(group) > count and len(group) * 4 >= len(self.by_score):
-            # For broad matches read the leaders instead of scoring thousands.
-            return islice((row for row in self.by_score if row[3] in group), count)
-        return nsmallest(count, map(self.priority.__getitem__, group))
+            self.drop(self.order.pop(bisect_left(self.order, (old[1], old[2], key))))
 
 
 class _Visits(_Recent):
     def __init__(self, db, limit):
-        super().__init__(db, 'History', 'atime, redirect', limit)
-        self.counts = Counter()
+        super().__init__(db, 'History', 'atime', 'redirect', limit)
+        self.counts = {}
         self.redirects = set()
         self.changed = set()
 
@@ -150,19 +150,21 @@ class _Visits(_Recent):
         if redirect:
             self.redirects.add(row[1])
         else:
-            self.counts[row[2]] += 1
-            if self.counts[row[2]] > 1:
+            count = self.counts[row[2]] = self.counts.get(row[2], 0) + 1
+            if count in _VISIT_BANDS:
                 self.changed.add(row[2])
 
     def drop(self, row):
         if row[1] in self.redirects:
             self.redirects.remove(row[1])
         else:
-            self.counts[row[2]] -= 1
-            if not self.counts[row[2]]:
+            count = self.counts[row[2]]
+            if count in _VISIT_BANDS:
+                self.changed.add(row[2])
+            if count == 1:
                 del self.counts[row[2]]
             else:
-                self.changed.add(row[2])
+                self.counts[row[2]] = count - 1
 
     def remove_url(self, url):
         kept = []
@@ -177,9 +179,11 @@ class _Visits(_Recent):
 class History(QObject):
     """One per regular profile, not per window or palette. No private inputs."""
     loaded = pyqtSignal()
+    invalidated = pyqtSignal()
 
-    def __init__(self, store):
+    def __init__(self, store, worker):
         super().__init__()
+        self.worker = worker
         self.db = store.database
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._step)
@@ -208,6 +212,7 @@ class History(QObject):
         self.visits = _Visits(self.db, self.limit)
         self.now = int(time.time())
         self.warming = bool(self.limit)
+        self.invalidated.emit()
         if self.limit:
             self.timer.start(0)
         else:
@@ -229,6 +234,9 @@ class History(QObject):
             self.visits.remove_url(url.toString(ENCODED))
             self.pages.deleted()
             self.visits.deleted()
+            self._flush()
+            self.timer.start(0)
+            self.invalidated.emit()
 
     def _step(self):
         # Keep the Qt SQL connection on its owning thread. Release each cursor
@@ -238,11 +246,12 @@ class History(QObject):
                 if source.dirty or source.loading:
                     source.advance()
             for url in self.visits.changed:
-                self.pages.changed.add(QUrl(url).toString())
+                # History is fully encoded; CompletionHistory need not be.
+                key = url if url in self.pages.entries else QUrl(url).toString()
+                if key in self.pages.entries:
+                    self.pages.changed.add(key)
             self.visits.changed.clear()
-            for key in self.pages.changed:
-                self._rank(key)
-            self.pages.changed.clear()
+            self._flush()
             if not (self.pages.loading or self.visits.loading or self.pages.dirty or self.visits.dirty):
                 self.timer.stop()
                 if self.warming:
@@ -253,12 +262,21 @@ class History(QObject):
             self.pages = _Completions(self.db, self.limit)
             self.visits = _Visits(self.db, self.limit)
             self.warming = False
+            self.invalidated.emit()
             self.loaded.emit()
             message.error('Could not read history: ' + error.text())
 
-    def ready(self):
+    def prepare(self):
+        # Catch up with a just-recorded visit without draining a bulk import
+        # on a keypress. Larger deltas finish via the normal loaded signal.
+        if self.timer.isActive() and not self.warming:
+            self._step()
+            self.warming = self.timer.isActive()
+        return not self.warming
+
+    def ready(self, *, drain=True):
         # A search racing startup must not silently miss an older exact match.
-        while self.timer.isActive():
+        while drain and self.timer.isActive():
             self._step()
         now = int(time.time())
         if self.now != now:
@@ -271,15 +289,22 @@ class History(QObject):
                 start = bisect_left(order, (age - after,))
                 stop = bisect_left(order, (age - before,))
                 for i in range(start, stop):
-                    self._rank(order[i][2])
+                    self.pages.changed.add(order[i][2])
+            self._flush()
         return self
 
-    def _rank(self, key):
-        # Only CompletionHistory makes a URL visible, never a raw visit.
-        doc = self.pages.index.docs.get(key)
-        if doc is None:
+    def _flush(self):
+        pages = self.pages
+        if not pages.changed:
             return
-        stamp, seq, _ = self.pages.positions[key]
-        freshness = len(_AGE_BANDS) - bisect_right(_AGE_BANDS, self.now + stamp)
-        repeats = max(1, self.visits.counts[doc.url]).bit_length() - 1
-        self.pages.rank(doc, -freshness - 2 * min(4, repeats), stamp, seq)
+        updates = {}
+        for key in pages.changed:
+            entry = pages.entries.get(key)
+            if entry is not None:
+                _, stamp, seq, doc = entry
+                freshness = len(_AGE_BANDS) - bisect_right(_AGE_BANDS, self.now + stamp)
+                repeats = bisect_right(_VISIT_BANDS, self.visits.counts.get(doc.url, 0))
+                entry = pages.entries[key] = (-freshness - 2 * repeats, stamp, seq, doc)
+            updates[key] = entry
+        pages.changed.clear()
+        self.worker.update(pages.index, updates, len(pages.entries))
