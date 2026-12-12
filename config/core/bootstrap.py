@@ -9,7 +9,8 @@ for feature in (
     'veto/browser.py',
     # Browser surfaces and document presentation.
     'sidebar/rail_viewport.py', 'sidebar/space_icons.py', 'sidebar/space_cards.py',
-    'sidebar/rail_sections.py', 'sidebar/ui_chrome.py', 'sidebar/hover_sidebar.py', 'ui/ui_status.py',
+    'sidebar/rail_sections.py', 'sidebar/rail_transitions.py', 'sidebar/ui_chrome.py',
+    'sidebar/hover_sidebar.py', 'ui/ui_status.py',
     'ui/reload_ring.py', 'theme/web_theme.py',
     # Navigation and workspace controllers.
     'workspace/pinned_tabs.py', 'research/research_trails.py', 'research/glance_panel.py',

@@ -152,8 +152,8 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 ### Spaces and subfolders
 
-- **Sidebar:** Hover at the left edge to reveal it. Up to three pins share each row evenly. Open a Space for tab titles, or fold it for a preview.
-- **Controls:** Use **+** beside Spaces to create a folder, **…** to manage folders, or **+** beside Tabs to open a page. The magnifier finds open tabs.
+- **Pins:** Drag beside a pin to share its row, or into a horizontal gap to start a new row. Up to three pins fit per row. Hover over a page arrow to drag across pages. <kbd>Esc</kbd> cancels; `:space-undo` reverses a drop.
+- **Spaces:** Right-click a folder heading to change its icon or color. Use **+** to create a folder and **…** to manage folders. Beside Tabs, **+** opens a page and the magnifier finds open tabs.
 - **Navigate:** Scroll or drag the edge handle. Click a breadcrumb to jump to a folder, **Spaces** to return to the top, or the small favicon and arrow to reveal the current tab.
 - **Peek or file:** Hover over a folded folder’s **count** to see its tabs. While dragging a pin, hold over a folded folder to open it temporarily. Drop on the heading to append or at the slot marker to choose a position; <kbd>Esc</kbd> cancels the drag.
 - **Sound:** Click the waveform beside a folded Space’s count to find and mute tabs playing audio, including those in subfolders.

@@ -15,8 +15,8 @@ from qutebrowser.qt.core import QEvent, QObject, QTimer, Qt
 from qutebrowser.utils import message, objreg, usertypes
 
 
-# Single drag: only its block, old slot, and any folds it opened.
-_Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened temporary')
+# Keep the inverse slot, folds opened by this drop, and any row layout it replaced.
+_Filing = namedtuple('_Filing', 'pages origin destination previous following ordinal opened temporary old_rows')
 
 _ORDINARY = object()  # Distinct from None, the loose pinned group.
 
@@ -72,6 +72,7 @@ class _Spaces(QObject):
         self.tabs = self.browser.widget
         self.bar = self.tabs.tab_bar()
         self.names = {}  # Canonical path -> own collapsed flag, in shelf preorder.
+        self.appearance = {}  # Canonical path -> (icon, color); an empty field means automatic.
         self._section_closed = False
         self.focus_root = None
         self._focus_folds = {}  # Temporary overrides; names always carries the durable flags.
@@ -192,6 +193,7 @@ class _Spaces(QObject):
         return self._scope_indices is not None and index not in self._scope_indices
 
     def _clear_drag(self):
+        self.bar._zen_transitions.cancel()
         guide = getattr(self.bar, '_zen_rail_drop_guide', None)
         self.previewed = ()
         if guide is not None:
@@ -254,7 +256,7 @@ class _Spaces(QObject):
             self.refresh_layout()
             self.bar.update()  # An empty heading's arrow changes without a size change.
 
-    def refresh_layout(self):
+    def refresh_layout(self, *, moved=False):
         """Index only real, visible rail rows. A split counts both its live tabs."""
         if self.browser.is_shutting_down:
             return
@@ -372,7 +374,9 @@ class _Spaces(QObject):
                 pending.clear()
         self.visible_indices = tuple(visible_indices)
         self.loose_rows = loose_rows
-        projection_changed = self.focus_root != self._projected_root
+        # moveTab carries the old native band's height to its new index.
+        # Even if the painted grid is identical, the next hit must use the new bands.
+        projection_changed = moved or self.focus_root != self._projected_root
         self._scope_indices, self._projected_root = scope, self.focus_root
         self.shelf_has_pins = has_pins
         layout = (first, last, total, loose, before, tuple(pending), folded, grid, columns, first_regular)
@@ -446,9 +450,22 @@ class _Spaces(QObject):
         else:
             raise cmdutils.CommandError('Use 1–3 pins per row, e.g. :pin-rows 3 2 3, or :pin-rows auto.')
         if rows != self.pin_rows:
+            if isinstance(self._filing, _Filing) and self._filing.old_rows is not None:
+                self._clear_filing()  # Don't undo over an explicit :pin-rows.
+            self.bar._zen_transitions.begin('pins')
             self.pin_rows = rows
             self.refresh_layout()
             self._changed()
+
+    def style_folder(self, path, icon, color):
+        if path not in self.names or self.appearance.get(path, ('', '')) == (icon, color):
+            return
+        if icon or color:
+            self.appearance[path] = icon, color
+        else:
+            self.appearance.pop(path, None)
+        self.bar.update()
+        self._changed()
 
     def _name(self, text, *, new=False):
         name = _command_path(text)
@@ -491,6 +508,8 @@ class _Spaces(QObject):
         for old, new in renamed.items():  # Preorder: the new parent already exists.
             del self._parents[old]
             del self.heading_info[old]
+            if old in self.appearance:
+                self.appearance[new] = self.appearance.pop(old)
             parent, _, leaf = new.rpartition('/')
             self._append_heading(new, parent or None, leaf, self.names.pop(old))
         for tab, path in self.members.items():
@@ -538,6 +557,7 @@ class _Spaces(QObject):
         ending_focus = self.focus_root is not None
         closed = not self.section_collapsed
         self._clear_drag()
+        self.bar._zen_transitions.begin('folder')
         if ending_focus:
             self._reset_focus()
         else:
@@ -553,6 +573,7 @@ class _Spaces(QObject):
         name = self._name(text)
         if name == self.focus_root:
             return  # The focused root is always open.
+        self.bar._zen_transitions.begin('folder', name)
         self._remember_place()
         self.previewed = ()
         temporary = self.focus_root is not None
@@ -584,6 +605,7 @@ class _Spaces(QObject):
         self._focus_folds.pop(name, None)
         parent = self._parents.pop(name)
         del self.names[name]
+        self.appearance.pop(name, None)
         if not self.names:
             self._section_closed = False
         del self.heading_info[name]
@@ -612,6 +634,7 @@ class _Spaces(QObject):
             message.info(f'Already in “{name}”.')
             return
         self._remember_place()
+        self.bar._zen_transitions.begin('pins', current)
         pages = self._pages(current)
         if isinstance(self._filing, (_Filing, _Batch)) and current in self._filing.pages:
             self._clear_filing()
@@ -771,13 +794,14 @@ class _Spaces(QObject):
         # Shift only the filed block. Moving backwards through it on a move
         # towards the end preserves both native split halves in their exact order.
         offsets = range(len(pages))
-        if self.tabs.indexOf(pages[0]) < start:
+        first = self.tabs.indexOf(pages[0])
+        if first < start:
             offsets = reversed(offsets)
         for offset in offsets:
             index = self.tabs.indexOf(pages[offset])
             if index != start + offset:
                 self.bar.moveTab(index, start + offset)
-        self.refresh_layout()
+        self.refresh_layout(moved=first != start)
 
     def _live_pin(self, tab):
         return (tab is not None and not sip.isdeleted(tab) and not tab.pending_removal
@@ -918,6 +942,9 @@ class _Spaces(QObject):
             return True
         if isinstance(filing, _Batch):
             return self._undo_batch(filing)
+        self.bar._zen_transitions.begin('pins', filing.pages[0])
+        if filing.old_rows is not None:
+            self.pin_rows = filing.old_rows
         self._remember_place()
         if filing.opened:
             flags = self._focus_folds if filing.temporary else self.names
@@ -929,7 +956,46 @@ class _Spaces(QObject):
         self._changed()
         return True
 
-    def drop_pin(self, tab, path, neighbor=None, after=False):
+    def _drop_rows(self, tab, neighbor, after, new_row):
+        """Translate a shelf drop to capacities, counting a visible split just once."""
+        index = self.tabs.indexOf(tab)
+        source = self.grid.get(index) if index < self.loose_total else None
+        dest = self.tabs.indexOf(neighbor) if neighbor is not None else -1
+        target = self.grid.get(dest) if 0 <= dest < self.loose_total else None
+        if not new_row and (source is target or (target is None and not self.pin_rows)):
+            return self.pin_rows
+
+        sizes = []
+        for i in range(self.loose_rows):
+            row = self.paint_rows[i][0]
+            if row is target and new_row and not after:
+                sizes.append(1)
+            if row is source:
+                if len(row) > 1:
+                    sizes.append(len(row) - 1)
+            elif row is target and new_row and after:
+                sizes.append(len(row))  # Seal a partial last row before starting the next one.
+            elif row is target and not new_row:
+                if len(row) < self.columns:
+                    sizes.append(len(row) + 1)
+                else:
+                    # Spill at the far edge. If the source is there, the
+                    # displaced pin fills its vacancy without a new row.
+                    left = dest == row[-1]
+                    adjacent = i - 1 if left else i + 1
+                    if 0 <= adjacent < self.loose_rows and self.paint_rows[adjacent][0] is source:
+                        return self.pin_rows
+                    sizes.extend((1, len(row)) if left else (len(row), 1))
+            else:
+                sizes.append(self.pin_rows[i] if i < len(self.pin_rows) else 3)
+            if row is target and new_row and after:
+                sizes.append(1)
+        sizes.extend(self.pin_rows[self.loose_rows:])
+        while sizes and sizes[-1] == 3:  # Default capacity need not be stored.
+            sizes.pop()
+        return tuple(sizes)
+
+    def drop_pin(self, tab, path, neighbor=None, after=False, *, new_row=False):
         """Drop a native pin or split at a visible, open destination without selecting it."""
         if (not self._live_pin(tab)
                 or (self.focus_root is not None and (path is None or self.name_of(tab) not in self.visible_owner))
@@ -940,15 +1006,19 @@ class _Spaces(QObject):
         pages = self._pages(tab)
         origin = self.name_of(tab)
         first = self.tabs.indexOf(pages[0])
-        if neighbor in pages or any(not self._live_pin(page) or self.name_of(page) != origin
-                                    or self.tabs.widget(first + i) is not page for i, page in enumerate(pages)):
+        if ((neighbor in pages and not new_row)
+                or any(not self._live_pin(page) or self.name_of(page) != origin
+                       or self.tabs.widget(first + i) is not page for i, page in enumerate(pages))):
             self.preview_folders(())
             return False
         start = self._insertion(pages, path, neighbor, after)
-        if origin == path and first == start:
+        rows = self._drop_rows(tab, neighbor, after, new_row)
+        if origin == path and first == start and (rows == self.pin_rows or
+                                                 (new_row and len(self.grid[self.tabs.indexOf(tab)]) == 1)):
             self.preview_folders(())
             return False
 
+        self.bar._zen_transitions.begin('pins', tab)
         self._remember_place()
         self._clear_filing()
         opened = set()
@@ -972,8 +1042,12 @@ class _Spaces(QObject):
             if not sibling.data.pinned or self.name_of(sibling) != origin:
                 break
             ordinal += 1
-        filing = _Filing(pages, origin, path, previous, following, ordinal, opened, temporary)
+        old_rows = self.pin_rows if rows != self.pin_rows else None
+        filing = _Filing(pages, origin, path, previous, following, ordinal, opened, temporary, old_rows)
+        self.pin_rows = rows
         self._file(pages, path, start)
+        if path is None:
+            self.bar._zen_rail_viewport.reveal_drop(self.tabs.indexOf(tab))
         self._changed()
         what = 'split' if len(pages) == 2 else 'pin'
         where = 'the loose shelf' if path is None else f'“{path}”'
@@ -995,6 +1069,12 @@ class _Spaces(QObject):
                 labels = above['path'] if 'path' in above else (above['name'],)
                 record = {'path': [*labels, label], 'tabs': []}
             records[name] = record
+            if name in self.appearance:
+                icon, color = self.appearance[name]
+                if icon:
+                    record['icon'] = icon
+                if color:
+                    record['color'] = color
             if collapsed:
                 record['collapsed'] = True
         if self.pin_rows:
@@ -1020,6 +1100,7 @@ class _Spaces(QObject):
         self._parents.clear()
         self.heading_info.clear()
         self.members.clear()
+        self.appearance.clear()
         self._section_closed = False
         self.pin_rows = ()
         if isinstance(data, list):
@@ -1046,6 +1127,12 @@ class _Spaces(QObject):
                     continue
                 defined.add(name)
                 self._ensure_path(name)
+                icon, color = entry.get('icon'), entry.get('color')
+                cards = MainWindow._zen_space_cards
+                icon = icon if isinstance(icon, str) and icon in cards.icons else ''
+                color = color if isinstance(color, str) and color in cards.colors else ''
+                if icon or color:
+                    self.appearance[name] = icon, color
                 self.names[name] = entry.get('collapsed') is True
                 if entry.get('section_collapsed') is True:
                     self._section_closed = True

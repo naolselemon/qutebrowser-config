@@ -219,6 +219,8 @@ def _record_closed_tab(browser, tab, *, add_undo=True, new_undo=True, crashed=Fa
     previous = stack[-1][-1] if add_undo and stack else None
     index = browser.widget.indexOf(tab) if add_undo else -1
     title = browser.widget.page_title(index) if index >= 0 else ''
+    if add_undo and not browser.is_shutting_down:
+        browser.widget.tab_bar()._zen_transitions.begin('close', tab)
     _record_closed_tab._zen_closed_original(
         browser, tab, add_undo=add_undo, new_undo=new_undo, crashed=crashed)
     if title and stack and stack[-1][-1] is not previous:

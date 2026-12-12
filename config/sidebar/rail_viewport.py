@@ -599,6 +599,19 @@ class _RailViewport(QObject):
             self._sync_compass()
             self.bar.update(0, 0, self.bar.width(), self._boundary)
 
+    def _pin_page(self, index):
+        spaces = self.bar._zen_spaces
+        if self._capacity and self._capacity < self._rows and index in spaces.grid:
+            row = bisect_left(spaces.paint_rows, spaces.grid[index][0], hi=self._rows,
+                              key=lambda entry: entry[0][0])
+            return row // self._capacity * self._capacity
+
+    def reveal_drop(self, index):
+        # Removing a singleton on an earlier page can pull the destination back a page.
+        page = self._pin_page(index)
+        if page is not None and page != self._start:
+            self.turn_page((page - self._start) // self._capacity)
+
     def _selected(self, _index):
         self._follow_current = True
         self._active_band = self._active_page = self._active_folder = None
@@ -618,10 +631,7 @@ class _RailViewport(QObject):
                 or (getattr(spaces, 'focus_root', None) is not None and spaces.outside_focus(index))):
             return
         if index < spaces.loose_total:
-            if self._capacity and self._capacity < self._rows and index in spaces.grid:
-                row = bisect_left(spaces.paint_rows, spaces.grid[index][0], hi=self._rows,
-                                  key=lambda entry: entry[0][0])
-                self._active_page = row // self._capacity * self._capacity
+            self._active_page = self._pin_page(index)
         elif index in spaces.folded_rows:
             if getattr(spaces, 'section_collapsed', False):
                 return  # Only the cabinet is displayed; no folder heading to reveal.

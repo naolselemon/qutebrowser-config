@@ -807,7 +807,7 @@ def _paint_tiles(painter, bar, spaces, view, region, hover_tab, accent, foregrou
         number = f'{ordinal_index:02}'
         if name is not None:
             pane = tab is pair.tabs[0] if pair is not None else None
-            _draw_filed_pin(painter, row, bar, index, number, icon, pane, marked, _cards.accent(name),
+            _draw_filed_pin(painter, row, bar, index, number, icon, pane, marked, _cards.accent(spaces, name),
                             foreground, selected, hovered)
         else:
             face = QRectF(row).adjusted(.5, .5, -.5, -.5)
@@ -1035,6 +1035,9 @@ class _RailDropGuide(QWidget):
         self._dwell = QTimer(self)
         self._dwell.setSingleShot(True)
         self._dwell.timeout.connect(self._tick_dwell)
+        self._page = QTimer(self)
+        self._page.setSingleShot(True)
+        self._page.timeout.connect(self._turn_page)
         self._scroll = QTimer(self)
         self._scroll.setInterval(145)
         self._scroll.timeout.connect(self._scroll_shelf)
@@ -1052,6 +1055,7 @@ class _RailDropGuide(QWidget):
     def _clear(self):
         self._layout.stop()
         self._scroll.stop()
+        self._page.stop()
         self._disarm()
         self._pin_mark = None
         if self._drag_window is not None:
@@ -1102,6 +1106,12 @@ class _RailDropGuide(QWidget):
                     self._press_position = pos
                 return True  # Mark on a matching release, never hand this gesture to QTabBar.
             if index < 0:
+                if (event.button() == Qt.MouseButton.RightButton and kind == QEvent.Type.MouseButtonPress
+                        and (name := _folder_at(bar, pos)) is not None):
+                    self._blocked_press = True
+                    bar._zen_tab_peek._dismiss()
+                    _cards.customize(bar, name, event.globalPosition().toPoint())
+                    return True
                 # The true empty bar keeps its configured empty-bar actions.
                 # A shelf heading, padding or unused grid cell is not a tab.
                 view = _viewport(bar)
@@ -1280,6 +1290,53 @@ class _RailDropGuide(QWidget):
             spaces.preview_folders((*spaces.previewed, name))
         self._place()
 
+    def _pager_step(self):
+        view = _viewport(self._bar)
+        pager = view._pager if view else None
+        if pager is not None and pager.isVisible():
+            for step, button in zip((-1, 1), pager.buttons):
+                if button.isEnabled() and button.rect().contains(button.mapFrom(self._bar, self._drag_position)):
+                    return step
+        return 0
+
+    def _turn_page(self):
+        if step := self._pager_step():
+            _viewport(self._bar).turn_page(step)
+            self._place()
+
+    def _loose_slot(self, pos, clip, view):
+        """Resolve the gutters separately: each native band is only part of a tile."""
+        bar = self._bar
+        spaces = bar._zen_spaces
+        first, stop = view.loose_range()
+        if first == stop:
+            if spaces.focus_root is None:
+                return _PinDrop(None, None, False, 'row', QRect(12, 1, bar.width() - 24, 7))
+            return None
+        top = _rail_row(bar, spaces.paint_rows[first][0][0]).top()
+        n = first + max(0, (pos.y() - top) // _PIN_PITCH)
+        if n >= stop:
+            return None
+        row = spaces.paint_rows[n][0]
+        cell = _rail_row(bar, row[0])
+        if cell.isEmpty():
+            return None
+        # Extend the gap four pixels into each tile for a forgiving drop zone.
+        if pos.y() < cell.top() + 4 or pos.y() > cell.bottom() - 4:
+            after = pos.y() > cell.center().y()
+            edge = cell.bottom() + _PIN_GAP // 2 if after else cell.top() - _PIN_GAP // 2
+            marker = QRect(cell.left(), edge - 3, bar.width() - 2 * cell.left(), 7)
+            neighbor = self._tabs.widget(row[-1] if after else row[0])
+            return _PinDrop(None, neighbor, after, 'break', marker.intersected(clip))
+        for index in row:
+            cell = _rail_row(bar, index)
+            if pos.x() <= cell.right() + _PIN_GAP // 2:
+                break
+        after = pos.x() > cell.center().x()
+        x = cell.right() + 2 if after else cell.left() - 2
+        marker = QRect(x - 3, cell.center().y() - 12, 7, 25)
+        return _PinDrop(None, self._tabs.widget(index), after, 'edge', marker.intersected(clip))
+
     def _pin_slot(self, pos):
         bar = self._bar
         spaces = bar._zen_spaces
@@ -1289,39 +1346,35 @@ class _RailDropGuide(QWidget):
         fixed = pos.y() < view.boundary()
         clip = QRect(0, 0, bar.width(), view.boundary()) if fixed else QRect(
             0, view.boundary(), bar.width(), bar.height() - view.boundary())
-        if not fixed and (heading := _folder_hit(bar, pos)) is not None:
+        if fixed:
+            return self._loose_slot(pos, clip, view)
+        if (heading := _folder_hit(bar, pos)) is not None:
             name, _, rect = heading
             mark = 'dwell' if spaces.is_folded(name) else 'folder'
             return _PinDrop(name, None, False, mark, rect.intersected(clip))
         index = _band_at(bar, pos)
         row = spaces.grid.get(index)
-        if not row or fixed != (row[0] < spaces.loose_total) or row[-1] >= bar.count():
+        if not row or row[0] < spaces.loose_total or row[-1] >= bar.count():
             return None
         # Filed pins reorder vertically. Keep the gutters live during spring-open.
         cell = _rail_row(bar, row[0])
-        pitch = _PIN_PITCH if fixed else _FILED_PITCH
-        if cell.isEmpty() or not cell.top() - 2 <= pos.y() < cell.top() - 2 + pitch:
+        if cell.isEmpty() or not cell.top() - 2 <= pos.y() < cell.top() - 2 + _FILED_PITCH:
             return None
-        if not fixed:
-            neighbor = self._tabs.widget(index)
-            after = pos.y() > cell.center().y()
-            y = cell.bottom() + 2 if after else cell.top() - 2
-            marker = QRect(cell.left(), y - 3, cell.width(), 7)
-            return _PinDrop(spaces.name_of(neighbor), neighbor, after, 'row', marker.intersected(clip))
-        for index in row:
-            cell = _rail_row(bar, index)
-            if pos.x() <= cell.right() + _PIN_GAP // 2:
-                break
         neighbor = self._tabs.widget(index)
-        after = pos.x() > cell.center().x()
-        name = spaces.name_of(neighbor)
-        x = cell.right() + 2 if after else cell.left() - 2
-        return _PinDrop(name, neighbor, after, 'edge', QRect(x - 3, cell.center().y() - 9, 7, 19).intersected(clip))
+        after = pos.y() > cell.center().y()
+        y = cell.bottom() + 2 if after else cell.top() - 2
+        marker = QRect(cell.left(), y - 3, cell.width(), 7)
+        return _PinDrop(spaces.name_of(neighbor), neighbor, after, 'row', marker.intersected(clip))
 
     def _place_pin(self):
         pos = self._drag_position
         spaces = self._bar._zen_spaces
         slot = self._pin_slot(pos)
+        if slot is None and self._pager_step():
+            if not self._page.isActive():
+                self._page.start(_SPRING_MS)
+        else:
+            self._page.stop()
         paths = spaces.previewed
         if paths:
             path = slot.path if slot is not None else None
@@ -1385,7 +1438,13 @@ class _RailDropGuide(QWidget):
             if target is not None and target.mark != 'dwell':
                 # Let native pin/split ordering observe the committed tabMoved signals.
                 self._bar.drag_in_progress = False
-                self._bar._zen_spaces.drop_pin(tab, target.path, target.neighbor, target.after)
+                self.hide()
+                if self._chip is not None:
+                    self._chip.hide()
+                self._dragging = False
+                self._bar.update(_rail_row(self._bar, source))
+                self._bar._zen_spaces.drop_pin(tab, target.path, target.neighbor, target.after,
+                                               new_row=target.mark == 'break')
             self._clear()
             return
         slot = self._regular_slot(source, position) if dragging else None
@@ -1453,7 +1512,7 @@ class _RailDropGuide(QWidget):
                 painter.drawLine(QPointF(x, y), QPointF(x + (box.right() - x - 8) * progress, y))
             painter.end()
             return
-        if self._pin_mark == 'row':
+        if self._pin_mark in ('row', 'break'):
             start, end = QPointF(3, 3.5), QPointF(self.width() - 3, 3.5)
         elif self._pinned_drag:
             start, end = QPointF(3.5, 3), QPointF(3.5, self.height() - 3)
@@ -2119,9 +2178,13 @@ def _install(window):
     tabs = window.tabbed_browser.widget
     sidebar_bar = tabs.tab_bar()
     preference = MainWindow._zen_desktop_animations()
+    _cards.dismiss(sidebar_bar)
+    if previous := getattr(sidebar_bar, '_zen_transitions', None):
+        previous.dispose()
     view = MainWindow._zen_rail_viewport_install(sidebar_bar, preference)
     _install_tab_style(sidebar_bar)
     view.stations = MainWindow._zen_rail_sections(view)
+    sidebar_bar._zen_transitions = MainWindow._zen_rail_transitions(window, preference)
     tabs.setStyleSheet('')
     # Ask Qt to send the events that keep its per-tab hover state current.
     sidebar_bar.setAttribute(Qt.WidgetAttribute.WA_Hover)
@@ -2156,6 +2219,7 @@ def _install(window):
 
 def _retheme(window):
     bar = window.tabbed_browser.widget.tab_bar()
+    bar._zen_transitions.cancel()
     bar.update()
     if (view := _viewport(bar)) and view._direction:
         view._sync_compass(force=True)
