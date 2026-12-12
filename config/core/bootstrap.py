@@ -17,6 +17,8 @@ for feature in (
     'research/glance_page.py', 'research/link_glance.py', 'workspace/tab_spaces.py',
     'workspace/split_tabs.py', 'workspace/folder_audio.py',
     # Command and feedback surfaces; batch filing uses Spaces and toasts.
-    'ui/centered_command.py', 'ui/ui_toasts.py', 'ui/ui_downloads.py', 'workspace/batch_filing.py',
+    'ui/ui_toasts.py', 'workspace/batch_filing.py',
+    'ui/aurora_catalog.py', 'ui/aurora_suggestions.py', 'ui/aurora_view.py', 'ui/aurora.py',
+    'ui/aurora_commands.py', 'ui/aurora_save.py', 'ui/ui_downloads.py',
 ):
     config.source(feature)

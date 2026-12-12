@@ -222,9 +222,10 @@ def exercise():
             # Observe every move, not just the order after idle regrouping.
             before = list(b.widgets())
             selected = tabs.currentWidget()
-            cmd = w.status.cmd
             QTest.keyClick(w.windowHandle(), 'O', Qt.KeyboardModifier.ShiftModifier)
-            until(lambda: cmd.hasFocus() and cmd.text() == ':open -t ', 'Shift+O did not open the new-tab prompt')
+            cmd = until(lambda: getattr(w, '_zen_aurora', None) and w._zen_aurora.field,
+                        'Shift+O did not open Aurora')
+            until(cmd.hasFocus, 'The new-tab prompt did not receive focus')
             QTest.keyClicks(cmd, 'about:blank#foreground')
             QTest.keyClick(w.windowHandle(), Qt.Key.Key_Return)
             until(lambda: tabs.count() == len(before) + 1, 'New foreground tab did not open')

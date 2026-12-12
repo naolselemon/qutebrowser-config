@@ -30,7 +30,7 @@ def exercise():
 
         # Source a single feature, replace the hook alone, then reload the
         # entire composition twice. None should retarget a live picker row.
-        for path in (config_path.parent / 'ui/centered_command.py',
+        for path in (config_path.parent / 'ui/aurora_commands.py',
                      config_path.parent / 'core/lifecycle.py', config_path, config_path):
             run(source_file(path))
             QApplication.processEvents()

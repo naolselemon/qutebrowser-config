@@ -16,8 +16,12 @@ def render():
     # Sweep a tapered stroke from its fine outer tail to its rounded inner head.
     # Sample the distance field offline; the browser only blits finished frames.
     stroke = np.linspace(0, 1, 21)
-    body = np.array([92, 129, 226], dtype=np.float32)
-    light = np.array([189, 224, 255], dtype=np.float32)
+    body = np.array([69, 104, 213], dtype=np.float32)
+    light = np.array([177, 222, 255], dtype=np.float32)
+    reflection = np.array([68, 213, 225], dtype=np.float32)
+    halo = np.array([67, 101, 149], dtype=np.float32)
+    # A fixed sky tint keeps the five drops in the same pool of light.
+    sky = .5 - (x + y) / 88
     rows = (FRAMES + 7) // 8
     atlas = np.zeros((rows * TILE, 8 * TILE, 4), dtype=np.uint8)
     for frame in range(FRAMES):
@@ -45,16 +49,26 @@ def render():
         bevel = np.clip(1 + distance / (3 + extent), 0, 1)
         scale = bevel / np.maximum(np.hypot(dx, dy), 1e-4)
         nx, ny, nz = dx * scale, dy * scale, np.sqrt(np.maximum(0, 1 - bevel ** 2))
-        diffuse = np.clip(.52 * (-.42 * nx - .72 * ny + .54 * nz) + .44, 0, 1)
-        sheen = np.clip(-.30 * nx - .55 * ny + .78 * nz, 0, 1) ** 14
-        tint = np.clip(.30 - .14 * (x + y) / 35 + .32 * diffuse + .19 * sheen, 0, 1)
-        ink = (body + (light - body) * tint[..., None]) * (.70 + .32 * diffuse[..., None]) + 18 * sheen[..., None]
+        diffuse = np.clip(.48 + .52 * (-.42 * nx - .72 * ny + .54 * nz), 0, 1)
+        # Broad blue body, a narrow catchlight, and a turquoise reflection on
+        # the lower bevel. The reflection follows the surface, not a timer.
+        sheen = np.clip(-.32 * nx - .58 * ny + .75 * nz, 0, 1) ** 22
+        bounce = np.clip(.46 * nx + .84 * ny + .28 * nz, 0, 1) ** 5
+        tint = np.clip(.22 * sky + .77 * diffuse, 0, 1)
+        ink = body + (light - body) * tint[..., None]
+        ink += (reflection - ink) * (.73 * bounce)[..., None]
+        ink += (255 - ink) * (.84 * sheen + .26 * bevel ** 5)[..., None]
+
         coverage = np.clip(.5 - 2 * distance, 0, 1)
-        shadow = .16 * np.exp(-(np.maximum(distance, 0) / 2.8) ** 2)
+        outside = np.maximum(distance, 0)
+        # A single blue-grey fringe lifts the drops off both paper and ink.
+        shadow = (.32 + .05 * curl) * np.exp(-(outside / 2.3) ** 2)
         alpha = coverage + shadow * (1 - coverage)
         row, col = divmod(frame, 8)
         tile = atlas[row*TILE:(row+1)*TILE, col*TILE:(col+1)*TILE]
-        tile[..., :3] = np.clip(ink * (coverage / np.maximum(alpha, 1e-8))[..., None], 0, 255)
+        # Keep the fringe RGB uniform, including in transparent pixels.
+        blend = coverage / np.maximum(alpha, 1e-8)
+        tile[..., :3] = np.rint(halo + (ink - halo) * blend[..., None])
         tile[..., 3] = np.rint(alpha * 255)
     image = QImage(atlas.data, atlas.shape[1], atlas.shape[0], atlas.strides[0], QImage.Format.Format_RGBA8888)
     target = Path(__file__).resolve().parent / 'config' / 'ui' / 'capillary.png'

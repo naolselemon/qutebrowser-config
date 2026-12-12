@@ -145,9 +145,18 @@ def exercise():
             QTest.keyClick(win.windowHandle(), Qt.Key.Key_Escape)
             until(lambda: not cmd.hasFocus(), 'Could not dismiss prompt')
 
-        for name, command in (('Create Space', ':space-create '), ('Search tabs', ':tab-select '), ('New tab', ':open -t ')):
+        click('Create Space')
+        prompt(':space-create ')
+        for name in ('Search tabs', 'New tab'):
             click(name)
-            prompt(command)
+            panel = until(lambda: getattr(win, '_zen_aurora', None), 'Missing Aurora picker')
+            assert panel.field.hasFocus()
+            if name == 'Search tabs':
+                assert panel.filters['tabs'].isChecked()
+            else:
+                assert panel.destination_button.text() == 'New tab'
+            QTest.keyClick(win.windowHandle(), Qt.Key.Key_Escape)
+            until(lambda: win._zen_aurora is None, 'Could not dismiss Aurora')
         click('Manage Spaces')
         menu = until(QApplication.activePopupWidget, 'Manage Spaces did not open')
         assert menu.accessibleName() == 'Manage Spaces'

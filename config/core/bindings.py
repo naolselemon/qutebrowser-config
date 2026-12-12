@@ -16,12 +16,11 @@ config.bind(',ft', 'space-mark')
 config.bind(',fb', 'space-file-picker')
 config.bind(',fl', 'space-unfile')
 config.bind(',fu', 'space-unpin')
-config.bind('o', 'cmd-set-text -s :open')
-config.bind('O', 'cmd-set-text -s :open -t')
-config.bind('<Ctrl-l>', 'cmd-set-text :open {url:pretty}')
-config.bind('<Ctrl-t>', 'cmd-set-text -s :open -t')
-config.bind('<Ctrl-l>', 'cmd-set-text :open {url:pretty}', mode='insert')
-config.bind('<Ctrl-t>', 'cmd-set-text -s :open -t', mode='insert')
+config.bind('o', 'aurora')
+config.bind('O', 'aurora --tab')
+for _mode in ('normal', 'insert'):
+    config.bind('<Ctrl-l>', 'aurora --edit', mode=_mode)
+    config.bind('<Ctrl-t>', 'aurora --tab', mode=_mode)
 
 # Count only pinned tabs, in tab-bar order; Alt+0 selects the tenth.
 for _number, _digit in enumerate('1234567890', 1):

@@ -177,9 +177,9 @@ class _TabsHeading(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoMousePropagation)
         self.installEventFilter(stations.view)
         self.search = _StationButton(stations, self, glyph='magnifying-glass', name='Search tabs',
-                                     command='cmd-set-text -s :tab-select')
+                                     command='aurora --switch')
         self.new = _StationButton(stations, self, glyph='plus', name='New tab',
-                                  command='cmd-set-text -s :open -t')
+                                  command='aurora --tab')
         self.create = _StationButton(stations, self, glyph='folder-simple', name='Create Space',
                                      command='cmd-set-text -s :space-create')
         self.offset = 0

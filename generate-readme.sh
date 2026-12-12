@@ -126,15 +126,17 @@ Start in normal mode. <kbd>,</kbd> <kbd>g</kbd> means *comma, then g*; <kbd>Ctrl
 
 | Keys | Action |
 | :--- | :--- |
-| <kbd>o</kbd> / <kbd>O</kbd> | Open here / in a new tab. New tabs appear above older tabs, below pins and Spaces. |
+| <kbd>o</kbd> / <kbd>O</kbd> | Open Aurora here / in a new tab. Search the web, switch tabs, or find saved and visited pages. |
 | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>T</kbd> | Edit this URL / start a new tab. Also works in insert mode. |
 | <kbd>f</kbd> / <kbd>F</kbd> | Follow a link hint in this tab / a new tab. |
 | <kbd>H</kbd> / <kbd>L</kbd> | Go back / forward in page history. |
 | <kbd>r</kbd> | Refresh the page. The same centered ring also shows when you open a page that’s still loading. |
 | <kbd>y</kbd> <kbd>y</kbd> | Copy the page URL. |
 | <kbd>/</kbd> / <kbd>?</kbd> | Find forward / backward. <kbd>n</kbd> repeats; <kbd>N</kbd> reverses. |
+| <kbd>Alt</kbd>+<kbd>E</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd> | In Aurora, choose the engine / where to open. <kbd>Ctrl</kbd>+<kbd>Tab</kbd> changes filters. |
+| `:aurora-suggestions on` / `off` | Send eligible searches as you type to the selected engine. Off by default; never in private mode. |
 | `:@google field notes` | Search Google for “field notes” without changing the default engine. |
-| <kbd>:</kbd> | Open the command deck. <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> select a result; <kbd>Enter</kbd> runs it; <kbd>Esc</kbd> cancels. |
+| <kbd>:</kbd> | Open Commands in Aurora. <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> select, <kbd>Enter</kbd> runs, <kbd>Esc</kbd> cancels. |
 
 ### Tabs and memory
 
@@ -211,7 +213,8 @@ Split a pin with an unpinned tab in either direction. Each keeps its place; you 
 | Keys or command | Action |
 | :--- | :--- |
 | <kbd>,</kbd> <kbd>z</kbd> · `:zen-toggle-ui` | Dock the sidebar and status bar, or return to compact mode. |
-| <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide the download dock. |
+| <kbd>,</kbd> <kbd>d</kbd> · `:zen-toggle-downloads` | Show or hide Downloads. <kbd>Ctrl</kbd>+<kbd>F</kbd> searches transfers. |
+| Saving a download | <kbd>Tab</kbd> completes the folder · <kbd>F2</kbd> renames the file · <kbd>Enter</kbd> saves. |
 | <kbd>,</kbd> <kbd>s</kbd> · `:theme dark` | Toggle dark mode for this site. Toggle again for its own colors. Private choices aren’t saved. |
 | `:theme list` | Find a dark-mode site in this profile. Select it with <kbd>Tab</kbd>, then press <kbd>Enter</kbd> to restore its colors without visiting it. <kbd>Esc</kbd> cancels. |
 | `:theme restore HOST` | Restore the original colors for an exact hostname. |
@@ -252,7 +255,7 @@ New profiles use qutebrowser’s stock blocker. [Set up Veto](docs/veto.md#set-u
 | `sidebar/` | Tab rail, scrolling, hover behavior, and site logos. |
 | `workspace/` | Pins, Spaces, split panes, batch filing, and the sound finder. |
 | `research/` | Research Trails and Link Glance. |
-| `ui/` | Command deck, status bar, toasts, downloads, and the loading ring. |
+| `ui/` | Aurora search and commands, status bar, toasts, downloads, and the loading ring. |
 | `theme/` | Browser palette and opt-in website appearance. |
 | `veto/` | Opt-in network, navigation and page filtering; per-site policy and pinned DOM scriptlets. |
 

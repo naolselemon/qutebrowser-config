@@ -501,6 +501,10 @@ def _tab_logo(tab, native):
     url = _tab_restore_url(tab)
     if url is None:
         url = tab.url()
+    return _site_logo(url)
+
+
+def _site_logo(url):
     scheme = url.scheme()
     if scheme in ('qute', 'about') or url.isEmpty():
         return QGuiApplication.windowIcon()
@@ -2138,7 +2142,7 @@ class ChromeEdgeShadow(QWidget):
         self.raise_()
         # Keep command entry, completion, prompts, and messages above the strips.
         overlays = [item[0] for item in self._window._overlays]
-        overlays.append(self._window.findChild(QWidget, 'centered-command-panel'))
+        overlays.append(getattr(self._window, '_zen_aurora', None))
         for child in self._window.children():
             if child in overlays:
                 self.stackUnder(child)
@@ -2235,6 +2239,7 @@ def _retheme(window):
 MainWindow._zen_chrome_retheme = staticmethod(_retheme)
 MainWindow._zen_tab_restore_url = staticmethod(_tab_restore_url)
 MainWindow._zen_tab_logo = staticmethod(_tab_logo)
+MainWindow._zen_site_logo = staticmethod(_site_logo)
 MainWindow._zen_tab_is_sleeping = staticmethod(_tab_is_sleeping)
 
 
