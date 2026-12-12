@@ -174,6 +174,26 @@ def exercise():
         visits.clear()
         assert not catalog.pages('ytbe', 'history') and not catalog.pages('github', 'history')
         assert not peer_catalog.pages('cnyn', 'history')
+
+        # Split a single second across idle turns. Replace one loaded
+        # completion with an older one and promote an unread encoded URL.
+        tied = [QUrl(f'https://tie.invalid/{i}%20notes') for i in range(130)]
+        for i, link in enumerate(tied):
+            visits.add_url(link, f'Ridge {i}', atime=now)
+        run('set completion.web_history.max_items 130')
+        store = MainWindow._zen_aurora_library.history
+        store.timer.timeout.emit()
+        boundary = QUrl(store.pages.order[-1][2])
+        visits.delete_url(boundary.toString())
+        visits.add_url(tied[-1], 'Ridge older', atime=now - 1)
+        visits.add_url(tied[7], 'Ridge repeat', atime=now)
+        visits.add_url(QUrl('https://tie.invalid/new'), 'Ridge latest', atime=now)
+        expected = ['Ridge latest', 'Ridge repeat']
+        expected.extend(f'Ridge {i}' for i in reversed(range(129)) if tied[i] != boundary and i != 7)
+        expected.append('Ridge older')
+        assert [p.title for p in catalog.pages('', 'history')] == expected
+        assert catalog.pages('ridge', 'history')[0].title == 'Ridge repeat'
+
         visits.add_url(QUrl('https://new.invalid/'), 'Canyon sunrise')
         assert peer_catalog.pages('cnyn', 'history')[0].title == 'Canyon sunrise'
         report.write_text('PASS\n')

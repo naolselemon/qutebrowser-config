@@ -1,17 +1,21 @@
 """Shared saved pages and window-owned tab indexes for the Aurora catalog."""
 from qutebrowser.browser import history
+from qutebrowser.misc import objects
 from qutebrowser.qt.core import QObject, QTimer, QUrl
 from qutebrowser.utils import objreg
 
 from .history import ENCODED, History
-from .index import Index
+from .index import Document, Index
+from .worker import Worker
 
 
 class _Marks:
-    def __init__(self, kind):
+    def __init__(self, kind, worker):
+        self.worker = worker
         self.kind = kind
         self.manager = objreg.get(kind + '-manager')
         self.index = Index()
+        self.docs = {}
         self.values = {}
         self.dirty = True
         self.connection = self.manager.changed.connect(self._changed)
@@ -19,35 +23,37 @@ class _Marks:
     def _changed(self):
         self.dirty = True
 
-    def _sync(self):
+    def sync(self):
+        if not self.dirty:
+            return
         # Native signals don't name the mark. Coalesce changes, diff the keys
         # once, and update postings only for changed names or destinations.
         marks = self.manager.marks
+        changes = {}
         for key in self.values.keys() - marks.keys():
-            if key in self.index.docs:
-                self.index.remove(key)
+            if self.docs.pop(key, None) is not None:
+                changes[key] = None
         for key, value in marks.items():
             if self.values.get(key) == value:
                 continue
             address, title = (key, value) if self.kind == 'bookmark' else (value, key)
             url = QUrl.fromUserInput(address)
             if url.isValid():
-                self.index.put(key, title or url.host() or address, url.toString(ENCODED))
-            elif key in self.index.docs:
-                self.index.remove(key)
+                changes[key] = self.docs[key] = Document(key, title or url.host() or address, url.toString(ENCODED))
+            elif self.docs.pop(key, None) is not None:
+                changes[key] = None
+        if changes:
+            self.worker.update(self.index, changes, len(self.docs))
         self.values = dict(marks)
         self.order = {key: i for i, key in enumerate(marks)}
         self.dirty = False
 
-    def matches(self, query):
-        if self.dirty:
-            self._sync()
-        return sorted(self.index.matches(query), key=lambda pair: self.order[pair[1].key], reverse=True)
-
 
 class Library:
     def __init__(self):
-        self.marks = [_Marks('bookmark'), _Marks('quickmark')]
+        self.worker = Worker()
+        self.shutdown = objects.qapp.aboutToQuit.connect(self.worker.close)
+        self.marks = [_Marks('bookmark', self.worker), _Marks('quickmark', self.worker)]
         self.history = None
         self.timer = QTimer()
         self.timer.setSingleShot(True)
@@ -56,12 +62,11 @@ class Library:
 
     def _prime(self):
         for marks in self.marks:
-            if marks.dirty:
-                marks._sync()
+            marks.sync()
 
     def install(self, window):
         if not window.is_private and self.history is None:
-            self.history = History(history.web_history)
+            self.history = History(history.web_history, self.worker)
         old = getattr(window, '_zen_aurora_tabs', None)
         if old is not None:
             old.dispose()
@@ -69,6 +74,8 @@ class Library:
 
     def dispose(self):
         self.timer.stop()
+        QObject.disconnect(self.shutdown)
+        self.worker.close()
         for marks in self.marks:
             QObject.disconnect(marks.connection)
         if self.history is not None:

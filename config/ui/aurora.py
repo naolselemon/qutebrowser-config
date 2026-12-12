@@ -7,7 +7,7 @@ from qutebrowser.keyinput import modeman
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.misc import objects
 from qutebrowser.qt import sip
-from qutebrowser.qt.core import QEvent, QPoint, Qt, QUrl
+from qutebrowser.qt.core import QEvent, QPoint, Qt, QTimer, QUrl, pyqtSignal
 from qutebrowser.utils import message, objreg, urlutils, usertypes
 
 
@@ -17,6 +17,7 @@ _FLAGS = {'here': '', 'tab': '-t ', 'bg': '-b ', 'window': '-w '}
 _ENGINES = {'duckduckgo.com': 'DuckDuckGo', 'google.com': 'Google'}
 _KEY = Qt.Key
 _MOD = Qt.KeyboardModifier
+_EDIT = object()
 
 
 class _Action(NamedTuple):
@@ -44,6 +45,8 @@ def _address(text):
 
 
 class _Aurora(MainWindow._zen_aurora_view):
+    _edited = pyqtSignal()
+
     def __init__(self, window, *, tab, edit, scope):
         super().__init__(window)
         window._zen_aurora = self
@@ -56,6 +59,16 @@ class _Aurora(MainWindow._zen_aurora_view):
         self.menu = None
         self._fill = False
         self.catalog = MainWindow._zen_aurora_catalog(window)
+        library = MainWindow._zen_aurora_library
+        self._worker = library.worker
+        self._pending = None
+        self._slow = QTimer(self)
+        self._slow.setSingleShot(True)
+        self._slow.timeout.connect(self._populate)
+        if not self.browser.is_private:
+            library.history.invalidated.connect(self._history_changed)
+        for marks in library.marks:
+            marks.manager.changed.connect(self._marks_changed)
         self._warming = None
         self.online = MainWindow._zen_aurora_suggestions(window, self._suggested)
         self.engine_button.clicked.connect(self._choose_engine)
@@ -65,6 +78,7 @@ class _Aurora(MainWindow._zen_aurora_view):
             url = MainWindow._zen_tab_restore_url(current) or current.url()
             self.field.setText(url.toDisplayString())
             self.field.selectAll()
+        self._edited.connect(self._flush_edit, Qt.ConnectionType.QueuedConnection)
         self.field.textEdited.connect(self.refresh)
         self.browser.current_tab_changed.connect(self.dismiss)
         self.browser.shutting_down.connect(self.dismiss)
@@ -81,17 +95,18 @@ class _Aurora(MainWindow._zen_aurora_view):
             self.dismiss()
 
     def _config_changed(self, name):
-        if name in ('url.searchengines', 'url.auto_search', 'url.open_base_url', 'completion.web_history.max_items'):
+        if name in ('url.searchengines', 'url.auto_search', 'url.open_base_url'):
             if self.menu:
                 self.menu.close()
             if name == 'url.searchengines':
                 self._show_engine(self.engine if self.engine in runtime_config.val.url.searchengines else 'DEFAULT')
-            self.refresh()
+            self.refresh(clear=True)
 
     def dismiss(self, *_):
         if self.host._zen_aurora is not self:
             return
         self.host._zen_aurora = None
+        self._cancel()
         objects.qapp.removeEventFilter(self)
         if self.menu is not None:
             self.menu.close()
@@ -147,7 +162,7 @@ class _Aurora(MainWindow._zen_aurora_view):
     def _set_engine(self, key):
         self._show_engine(key)
         self.scope = 'all'
-        self.refresh()
+        self.refresh(clear=True)
 
     def _choose_destination(self):
         options = ((key, name, None) for key, name in _DESTINATIONS.items()
@@ -156,7 +171,7 @@ class _Aurora(MainWindow._zen_aurora_view):
 
     def _set_destination(self, key):
         self.destination = key
-        self.refresh()
+        self.refresh(clear=True)
 
     def _filter(self, scope):
         if scope == 'commands':
@@ -166,7 +181,7 @@ class _Aurora(MainWindow._zen_aurora_view):
             self.host.status.cmd.cmd_set_text(':')
             return
         self.scope = scope
-        self.refresh()
+        self.refresh(clear=True)
 
     def _loaded(self):
         self._warming = None
@@ -176,16 +191,52 @@ class _Aurora(MainWindow._zen_aurora_view):
                 and (self.selected() is None or self.scope == 'all' and self.results.currentIndex().row() == 0)):
             self.refresh()
 
-    def refresh(self, edit=None):
+    def _history_changed(self):
+        if self.host._zen_aurora is self and self.destination != 'private':
+            self.refresh(clear=True)
+
+    def _marks_changed(self):
+        if self.host._zen_aurora is self and self.scope in ('all', 'bookmarks'):
+            self.refresh(clear=True)
+
+    def _cancel(self):
+        if self._pending is not None:
+            self._slow.stop()
+            if self._pending is not _EDIT:
+                self._worker.cancel(self._pending)
+            self._pending = None
+
+    def refresh(self, edit=None, *, clear=False):
+        if edit is not None:
+            # Consume an engine selector while the caret is still at its
+            # separator. The rest of the burst must edit the query alone.
+            if self.scope == 'all' and ' ' in edit:
+                token, sep, rest = edit.lstrip().partition(' ')
+                if sep and token in runtime_config.val.url.searchengines:
+                    self._show_engine(token)
+                    self.field.setText(rest.lstrip())
+            if self._pending is _EDIT:
+                return
+        self._cancel()
+        self._moves = 0
+        self._enter = False
+        self._terms = ()
         self.online.cancel()
-        raw = self.field.text().lstrip()
-        # A complete native engine token becomes a selector, not part of the query.
-        token, sep, rest = raw.partition(' ')
-        if edit is not None and self.scope == 'all' and sep and token in runtime_config.val.url.searchengines:
-            self._show_engine(token)
-            raw = rest.lstrip()
-            self.field.setText(raw)
-        self.query = raw.strip()
+        if edit is not None and self.catalog.large(self.scope, self.destination != 'private'):
+            # One wakeup per burst, before Qt's repaint. Cancel stale work
+            # immediately, but classify and submit just the final field text.
+            self._pending = _EDIT
+            self._edited.emit()
+            return
+        self._search(edited=edit is not None, clear=clear)
+
+    def _flush_edit(self):
+        if self._pending is _EDIT:
+            self._pending = None
+            self._search(edited=True, clear=False)
+
+    def _search(self, *, edited, clear):
+        self.query = self.field.text().strip()
         destination = _DESTINATIONS[self.destination]
         if destination != self.destination_button.text():
             self.destination_button.setText(destination)
@@ -197,13 +248,14 @@ class _Aurora(MainWindow._zen_aurora_view):
         history_ready = not private
         if history_ready:
             store = MainWindow._zen_aurora_library.history
-            history_ready = not store.warming
+            history_ready = store.prepare()
             if not history_ready and self._warming is not store:
                 # Never drain a startup scan from a keystroke. Keep the web
                 # action, live tabs and saved pages available in the meantime.
                 self._warming = store
                 store.loaded.connect(self._loaded, Qt.ConnectionType.SingleShotConnection)
         self.actions = []
+        self._include_recent = False
         if self.scope == 'all':
             if not self.query:
                 label = 'Open home page' if self.destination == 'here' else 'Open ' + self.destination_button.text().lower()
@@ -214,19 +266,43 @@ class _Aurora(MainWindow._zen_aurora_view):
                 prefix = f'Search {self._engine_name} for '
                 self.actions.append(_Action('search', f'{prefix}“{self.query}”', prefix))
                 if not private:
-                    if history_ready:
-                        for term in self.catalog.recent(self.query, self.engine):
-                            self.actions.append(self._term('recent', term))
-                    if edit is not None and not self.query.startswith(':'):
+                    self._include_recent = history_ready
+                    if edited and not self.query.startswith(':'):
                         self.online.request(self.query, self.engine)
-        self.pages = self.catalog.pages(self.query, self.scope, use_history=history_ready)
-        self._populate()
+        self.pages = []
+        self._pending = self.catalog.pages(self.query, self.scope, use_history=history_ready, receive=self._publish)
+        if self._pending is not None:
+            if clear or not self.isVisible():
+                # Scope, privacy and history changes must clear old rows now.
+                self._populate()
+            else:
+                # Dispatch immediately, but don't collapse and expand the list
+                # twice for work that completes within a single display frame.
+                self._slow.start(16)
+
+    def _publish(self, pages):
+        self._pending = None
+        self._slow.stop()
+        self.pages = pages
+        if self._include_recent:
+            # Command history is Qt-owned. Don't scan it for superseded edits.
+            for term in self.catalog.recent(self.query, self.engine, drain=False):
+                self.actions.append(self._term('recent', term))
+        self._populate(self._terms)
+        for _ in range(abs(self._moves)):
+            self._move(1 if self._moves > 0 else -1)
+        if self._enter:
+            self._accept(self.selected())
 
     def _term(self, kind, text):
         prefix = text[:len(self.query)] if text.casefold().startswith(self.query.casefold()) else ''
         return _Action(kind, text, prefix)
 
     def _suggested(self, terms):
+        if self._pending is not None:
+            if not self._moves and not self._enter:
+                self._terms = terms
+            return
         # Never retarget a pending click or move the result under the user's finger.
         if self.host._zen_aurora is not self or (terms and (
                 self.results.currentIndex().row() != 0 or objects.qapp.mouseButtons()
@@ -249,6 +325,8 @@ class _Aurora(MainWindow._zen_aurora_view):
         rows.extend(self.pages)
         if not rows:
             empty = 'No matches' if self.query else 'Nothing here yet'
+            if self._pending is not None:
+                empty = 'Searching…'
             if self.scope == 'history' and (self.browser.is_private or self.destination == 'private'):
                 empty = 'History is unavailable in private windows'
             rows.append(_Action('empty', empty))
@@ -273,6 +351,8 @@ class _Aurora(MainWindow._zen_aurora_view):
         self.select(index)
 
     def _click(self, index):
+        if self._pending is not None:
+            return
         item = self.model.items[index.row()]
         if item.kind in ('recent', 'suggestion') and self._fill:
             self.field.setText(item.title)
@@ -328,13 +408,25 @@ class _Aurora(MainWindow._zen_aurora_view):
         elif key == _KEY.Key_Escape:
             self.dismiss()
         elif key in (_KEY.Key_Return, _KEY.Key_Enter):
+            self._flush_edit()
             if not event.isAutoRepeat():
-                self._accept(self.selected())
+                if self._pending is None:
+                    self._accept(self.selected())
+                elif not self._moves and self.actions:
+                    self._accept(self.actions[0])
+                else:
+                    self._enter = True
         elif key in (_KEY.Key_Tab, _KEY.Key_Backtab, _KEY.Key_Up, _KEY.Key_Down):
             step = -1 if key in (_KEY.Key_Backtab, _KEY.Key_Up) or mods & _MOD.ShiftModifier else 1
             if mods & _MOD.ControlModifier:
                 scopes = tuple(self.filters)[:-1]  # cycle search sources, not modes
                 self._filter(scopes[(scopes.index(self.scope) + step) % len(scopes)])
+                return True
+            self._flush_edit()
+            if self._pending is not None:
+                if not self._enter:
+                    self._terms = ()
+                    self._moves += step
             else:
                 self._move(step)
         elif mods == _MOD.AltModifier and key == _KEY.Key_E:
@@ -357,6 +449,8 @@ class _Aurora(MainWindow._zen_aurora_view):
             elif kind == QEvent.Type.Hide:
                 self.dismiss()
         elif kind == QEvent.Type.MouseButtonPress and watched is self.results.viewport():
+            if self._pending is not None:
+                return True
             self._fill = event.position().x() >= watched.width() - 55
         elif kind == QEvent.Type.KeyPress and watched is self.field:
             return self._key(event)
