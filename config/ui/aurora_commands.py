@@ -1,39 +1,30 @@
-"""Centered, theme-aware deck around qutebrowser's native command and completion UI.
-
-The command and its text stay native, including history, undo and completion.
-The Google pill covers only the selector's glyphs and scrolls with that token;
-it never changes text margins or introduces a second input. Selecting/editing
-part of the selector reveals its text. :config-source upgrades existing panels.
-Private Qt/qutebrowser hooks should be rechecked after major upgrades.
-"""
+"""Mount qutebrowser's real command editor, pickers and page find in Aurora."""
 
 import re
 from dataclasses import dataclass
 from itertools import count
 
-from qutebrowser.api import cmdutils, config as qconfig
+from qutebrowser.api import cmdutils
 from qutebrowser.commands import cmdexc, parser
-from qutebrowser.completion import completiondelegate
-from qutebrowser.completion.completer import Completer
 from qutebrowser.completion.models import completionmodel, listcategory, miscmodels
 from qutebrowser.completion.models import util as completion_util
 from qutebrowser.config import config as runtime_config
+from qutebrowser.keyinput import modeman
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.mainwindow.statusbar.command import Command
 from qutebrowser.misc import objects
 from qutebrowser.qt.core import (
-    QCoreApplication, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF,
-    QSize, Qt, QTimer, QUrl,
+    QCoreApplication, QEvent, QModelIndex, QPointF, QRect, QRectF,
+    QRegularExpression, QSize, Qt, QTimer, QUrl,
 )
 from qutebrowser.qt.gui import (
-    QColor, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPainterPath, QPen,
-    QRegion, QTextLayout, QTextOption,
+    QColor, QFont, QFontMetrics, QIcon, QMouseEvent, QPainter, QPen,
+    QRegion, QTextCharFormat, QTextLayout, QTextOption,
 )
 from qutebrowser.qt.widgets import (
-    QFrame, QHBoxLayout, QLabel, QSizePolicy, QStackedWidget, QStyle,
-    QStyleOptionFrame, QVBoxLayout,
+    QFrame, QHBoxLayout, QLabel, QStyle, QStyledItemDelegate, QStyleOptionFrame,
 )
-from qutebrowser.utils import objreg, qtutils, urlutils
+from qutebrowser.utils import objreg, urlutils
 
 
 # Only a complete leading selector, with native :open boolean flags before it.
@@ -52,9 +43,6 @@ _DESTINATIONS = {'b': 'Background tab', 't': 'New tab', 'w': 'New window',
                  'p': 'Private window'}
 _SHORT_CHIPS = {'DuckDuckGo': 'DDG', 'Background tab': 'BG tab',
                 'New window': 'Window', 'Private window': 'Private'}
-_INSET = 10
-_RESULT_GAP = 8
-_FOOTER_HEIGHT = 37
 
 
 def _route(text, tab):
@@ -119,21 +107,6 @@ def _search_chip(text, query):
         return ''
     host = QUrl(engines[key or 'DEFAULT']).host().removeprefix('www.')
     return {'duckduckgo.com': 'DuckDuckGo', 'google.com': 'Google'}.get(host, host)
-
-
-def _clipped_face(rect, cut, corner):
-    left, top, right, bottom = rect.left(), rect.top(), rect.right(), rect.bottom()
-    face = QPainterPath(QPointF(left + corner, top))
-    face.lineTo(right - cut, top)
-    face.lineTo(right, top + cut)
-    face.lineTo(right, bottom - corner)
-    face.quadTo(right, bottom, right - corner, bottom)
-    face.lineTo(left + corner, bottom)
-    face.quadTo(left, bottom, left, bottom - corner)
-    face.lineTo(left, top + corner)
-    face.quadTo(left, top, left + corner, top)
-    face.closeSubpath()
-    return face
 
 
 @dataclass(frozen=True)
@@ -389,25 +362,33 @@ def _span_categories(view, model):
             view.setFirstColumnSpanned(row, root, True)
 
 
-def _deck_set_model(view, model):
+def _command_widths(width):
+    # Keep the description searchable even where only the name and keys fit.
+    return (34, 51, 15) if width >= 530 else (72, 0, 28)
+
+
+def _set_model(view, model):
+    view.show_commands = (model is not None and len(model._categories) == 1
+                          and model._categories[0].name == 'Commands')
+    if view.show_commands:
+        model.column_widths = _command_widths(view.width())
     view.setUniformRowHeights(not hasattr(model, '_zen_tab_results'))
     view._zen_set_model_original(model)
     _span_categories(view, model)
 
 
-def _install_deck_style(view):
+def _install_completions(view):
     if not hasattr(view, '_zen_set_model_original'):
         view._zen_set_model_original = view.set_model
-    view.set_model = _deck_set_model.__get__(view)
+    view.set_model = _set_model.__get__(view)
     if hasattr(view, '_zen_trail_click'):
         view.doubleClicked.disconnect(view._zen_trail_click)
     view._zen_trail_click = _accept_trail_click.__get__(view)
     view.doubleClicked.connect(view._zen_trail_click)
     delegate = view.itemDelegate()
-    if not isinstance(delegate, _DeckCompletionDelegate):
-        view._delegate = _DeckCompletionDelegate(view)
-        view.setItemDelegate(view._delegate)
-        delegate.deleteLater()
+    view._delegate = _Completions(view)
+    view.setItemDelegate(view._delegate)
+    delegate.deleteLater()
     _span_categories(view, view.model())
 
 
@@ -416,7 +397,7 @@ def _draw_trail_branch(painter, rect, data, panel, child_below):
     x, y = rect.left() + 25, rect.center().y()
     step = min(16, max(6, rect.width() // 30))
     top, bottom = rect.top(), rect.bottom() + 1
-    painter.setPen(QPen(panel._outline, 1.25))
+    painter.setPen(QPen(QColor(panel.ink.rim), 1.25))
     for arm in data.branch[::3]:
         if arm == '│':
             painter.drawLine(QPointF(x, top), QPointF(x, bottom))
@@ -426,30 +407,28 @@ def _draw_trail_branch(painter, rect, data, panel, child_below):
         x += step
     if child_below:
         painter.drawLine(QPointF(x, y), QPointF(x, bottom))
-    accent = QColor(MainWindow._zen_theme_palette['accent'])
+    accent = QColor(panel.ink.accent)
     current = data.badges == ('Current',)
-    painter.setPen(QPen(accent if current else panel._category_text, 1.25))
-    painter.setBrush(accent if current else panel._surface)
+    painter.setPen(QPen(accent if current else QColor(panel.ink.quiet), 1.25))
+    painter.setBrush(accent if current else QColor(panel.ink.base))
     painter.drawEllipse(QPointF(x, y), 3.8, 3.8)
     return x + 13
 
 
 def _draw_tab_result(painter, rect, data, panel, font, *, child_below=False):
-    palette = MainWindow._zen_theme_palette
-    foreground = QColor(palette['foreground'])
-    soft = QColor(foreground)
-    soft.setAlphaF(.76)
+    foreground = QColor(panel.ink.text)
+    soft = QColor(panel.ink.quiet)
     x, y = rect.left(), rect.center().y()
     if getattr(data, 'branch', None) is not None:
         left = _draw_trail_branch(painter, rect, data, panel, child_below)
     else:
         tile = QRectF(x + 19, y - 15, 30, 30)
-        ring = QPen(soft if data.sleeping else panel._outline, 1.2)
+        ring = QPen(soft if data.sleeping else QColor(panel.ink.rim), 1.2)
         if data.sleeping:
             ring.setDashPattern([1, 2.4])
             ring.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(ring)
-        painter.setBrush(panel._surface)
+        painter.setBrush(QColor(panel.ink.base))
         painter.drawEllipse(tile)
         if data.icon is not None and not data.icon.isNull():
             data.icon.paint(painter, QRect(round(tile.center().x() - 8), round(y - 8), 16, 16))
@@ -468,8 +447,8 @@ def _draw_tab_result(painter, rect, data, panel, font, *, child_below=False):
         if right - left < width + 54:
             break
         face = QRectF(right - width, y - 9, width, 18)
-        painter.setPen(QPen(panel._outline))
-        painter.setBrush(panel._selected if badge == 'PIN' else panel._surface)
+        painter.setPen(QColor(panel.ink.rim))
+        painter.setBrush(QColor(panel.ink.selected if badge == 'PIN' else panel.ink.base))
         painter.drawRoundedRect(face, 4, 4)
         painter.setPen(foreground)
         painter.drawText(face, int(Qt.AlignmentFlag.AlignCenter), badge)
@@ -489,103 +468,102 @@ def _draw_tab_result(painter, rect, data, panel, font, *, child_below=False):
     painter.drawText(QRectF(left, y + 2, width, 16), text_flags, location)
 
 
-def _draw_completion_selection(view, painter, cell):
-    panel = view.parentWidget()
-    painter.fillRect(cell, panel._surface)
-    rect = QRectF(1.5, cell.y() + 1.5, view.viewport().width() - 3, cell.height() - 3)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(panel._outline))
-    painter.setBrush(panel._selected)
-    painter.drawPath(_clipped_face(rect, 9, 4))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(panel._accent)
-    painter.drawRoundedRect(QRectF(7, rect.center().y() - 4, 2, 8), 1, 1)
+class _Completions(QStyledItemDelegate):
+    """Draw one Aurora row across the native tree's selectable columns."""
 
-
-
-class _DeckCompletionDelegate(completiondelegate.CompletionItemDelegate):
-    """Draw one continuous selected face across the native result columns."""
+    def __init__(self, view):
+        super().__init__(view)
+        self.panel = view.window()._zen_commands
+        self._pattern = None
+        self._matches = None
+        self.title = QFont(self.panel.font())
+        self.title.setPixelSize(15)
+        self.title.setWeight(QFont.Weight.Medium)
+        self.detail = QFont(self.panel.font())
+        self.detail.setPixelSize(14)
+        self.heading = QFont(self.title)
+        self.heading.setPixelSize(13)
+        self.heading.setWeight(QFont.Weight.DemiBold)
 
     def sizeHint(self, option, index):
-        if index.parent().isValid() and hasattr(index.model(), '_zen_tab_results'):
-            return QSize(0, max(45, option.fontMetrics.height() + 24))
-        size = super().sizeHint(option, index)
-        size.setHeight(size.height() + 4)
-        return size
+        if hasattr(index.model(), '_zen_tab_results'):
+            return QSize(0, 52 if index.parent().isValid() else 36)
+        return QSize(0, 40)
 
-    def paint(self, painter, option, index):
+    def paint(self, p, option, index):
+        cell = option.rect
+        view = self.parent()
+        panel = self.panel
+        ink = panel.ink
+        p.save()
+        p.setClipRect(cell, Qt.ClipOperation.IntersectClip)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not index.parent().isValid():
-            if index.column() == 0:
-                self._draw_category(painter, option, index.data())
-            return
-        data = getattr(index.model(), '_zen_tab_results', None)
-        if data is None:
-            super().paint(painter, option, index)
-            return
-        if index.column() != 0:
-            return
-        view = self.parent()
-        panel = view.parentWidget()
-        painter.save()
-        painter.setClipRect(option.rect, Qt.ClipOperation.IntersectClip)
-        if option.state & QStyle.StateFlag.State_Selected:
-            _draw_completion_selection(view, painter, option.rect)
+            p.setPen(QColor(ink.quiet))
+            p.setFont(self.heading)
+            if view.show_commands:
+                for col, heading in enumerate(('Command', 'Description', 'Shortcut')):
+                    if view.columnWidth(col) > 78:
+                        x = view.columnViewportPosition(col) + (4 if col else 15)
+                        p.drawText(cell.adjusted(x, 0, 0, 0), Qt.AlignmentFlag.AlignVCenter, heading)
+            else:
+                title = p.fontMetrics().elidedText(str(index.data()), Qt.TextElideMode.ElideRight, cell.width() - 30)
+                p.drawText(cell.adjusted(15, 0, -15, 0), Qt.AlignmentFlag.AlignVCenter, title)
         else:
-            painter.fillRect(option.rect, panel._surface)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        row = data[index.data()]
-        child_below = False
-        if getattr(row, 'branch', None) is not None:
-            following = data.get(index.siblingAtRow(index.row() + 1).data())
-            child_below = following is not None and len(following.branch) > len(row.branch)
-        _draw_tab_result(painter, option.rect, row, panel, option.font, child_below=child_below)
-        painter.restore()
+            rect = QRect(1, cell.top() + 1, view.viewport().width() - 2, cell.height() - 2)
+            panel.highlight(p, rect, option.state)
+            rows = getattr(index.model(), '_zen_tab_results', None)
+            if rows is None:
+                self._text(p, cell, index)
+            elif index.column() == 0:
+                row = rows[index.data()]
+                child = False
+                if row.branch is not None:
+                    following = rows.get(index.siblingAtRow(index.row() + 1).data())
+                    child = following is not None and len(following.branch) > len(row.branch)
+                _draw_tab_result(p, cell, row, panel, self.title, child_below=child)
+        p.restore()
 
-    def _draw_category(self, painter, option, title):
-        view = self.parent()
-        panel = view.parentWidget()
-        rect = option.rect
-        left = rect.left() + 15
-        right = min(rect.right(), view.viewport().width() - 1) - 13
-        if right <= left:
+    def _text(self, p, rect, index):
+        text = index.data()
+        if text is None or text == '':
             return
-        painter.save()
-        painter.fillRect(rect, panel._surface)
-        font = QFont(option.font)
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        metrics = painter.fontMetrics()
-        label = metrics.elidedText(title, Qt.TextElideMode.ElideRight, right - left)
-        painter.setPen(panel._category_text)
-        flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        painter.drawText(QRect(left, rect.top(), right - left, rect.height()), int(flags), label)
-        rule_start = left + metrics.horizontalAdvance(label) + 10
-        if rule_start < right:
-            painter.fillRect(QRect(rule_start, rect.center().y(), right - rule_start, 1),
-                             panel._category_rule)
-        painter.restore()
-
-    def _draw_background(self):
-        if not self._opt.state & QStyle.StateFlag.State_Selected:
-            super()._draw_background()
+        col = index.column()
+        ink = self.panel.ink
+        shortcut = self.parent().show_commands and col == 2
+        p.setFont(self.heading if shortcut else self.title if col == 0 else self.detail)
+        if shortcut:
+            text = re.sub(r'<([^<>]+)>', r'\1', text)
+        p.setPen(QColor(ink.text if col == 0 else ink.quiet))
+        rect = rect.adjusted(15 if col == 0 else 4, 0, -10, 0)
+        text = p.fontMetrics().elidedText(str(text), Qt.TextElideMode.ElideRight, rect.width())
+        pattern = self.parent().pattern
+        if not pattern or not pattern.strip() or col not in index.model().columns_to_filter(index):
+            p.drawText(rect, Qt.AlignmentFlag.AlignVCenter, text)
             return
-        view = self.parent()
-        painter = self._painter
-        cell = self._opt.rect
-        painter.save()
-        painter.setClipRect(cell, Qt.ClipOperation.IntersectClip)
-        _draw_completion_selection(view, painter, cell)
-        painter.restore()
-
-    def _draw_text(self, index):
-        original = QRect(self._opt.rect)
-        if index.column() == 0 and original.width() > 42:
-            self._opt.rect = original.adjusted(11, 0, 0, 0)
-        try:
-            super()._draw_text(index)
-        finally:
-            self._opt.rect = original
+        # Qt offsets stay in UTF-16 even with non-BMP text before a hit.
+        if pattern != self._pattern:
+            words = sorted(pattern.split(), key=len, reverse=True)
+            self._matches = QRegularExpression('|'.join(map(re.escape, words)),
+                                               QRegularExpression.PatternOption.CaseInsensitiveOption)
+            self._pattern = pattern
+        matches = self._matches.globalMatch(text)
+        if not matches.hasNext():
+            p.drawText(rect, Qt.AlignmentFlag.AlignVCenter, text)
+            return
+        style = QTextCharFormat()
+        style.setForeground(QColor(ink.accent))
+        spans = []
+        while matches.hasNext():
+            hit = matches.next()
+            span = QTextLayout.FormatRange()
+            span.start, span.length, span.format = hit.capturedStart(), hit.capturedLength(), style
+            spans.append(span)
+        layout = QTextLayout(text, p.font())
+        layout.beginLayout()
+        line = layout.createLine()
+        layout.endLayout()
+        layout.draw(p, QPointF(rect.left(), rect.center().y() - line.height() / 2), spans)
 
 
 # Keep native alias routing, but give its completion a human-readable label.
@@ -606,12 +584,6 @@ def _get_cmd_completions(info, include_hidden, include_aliases, prefix=''):
 
 _get_cmd_completions._google_label_original = _original_cmd_completions
 completion_util.get_cmd_completions = _get_cmd_completions
-
-
-def _input_background():
-    palette = MainWindow._zen_theme_palette
-    return qtutils.interpolate_color(QColor(palette['background']),
-                                     QColor(palette['lighter_background']), 63).name()
 
 
 class GoogleBadge(QFrame):
@@ -644,14 +616,12 @@ class GoogleBadge(QFrame):
         command.cursorPositionChanged.connect(self.sync)
         command.selectionChanged.connect(self.sync)
         command.installEventFilter(self)
-        self.refresh_theme()
+        self.refresh_theme(command.window()._zen_commands.ink)
 
-    def refresh_theme(self):
-        self._background = _input_background()
-        self._pill_background = qconfig.get('colors.completion.item.selected.bg')
-        self._pill_foreground = qconfig.get('colors.completion.item.selected.fg').name()
-        self._selection_background = qconfig.get('colors.completion.item.selected.bg')
-        self._selection_foreground = qconfig.get('colors.completion.item.selected.fg').name()
+    def refresh_theme(self, ink):
+        self._background = ink.top
+        self._pill_background, self._pill_foreground = ink.selected, ink.accent
+        self._selection_background, self._selection_foreground = ink.edge, ink.text
         self._selected = None
         self._layout_key = None
         self.sync()
@@ -833,29 +803,15 @@ class _FindLens(QLabel):
     """Show the active page's native find status without running another search."""
 
     def __init__(self, panel):
-        super().__init__(panel._input_row)
+        super().__init__(panel.surface)
         self._panel = panel
-        self._command = panel._command
-        self._tabs = panel._window.tabbed_browser.widget
-        self.setObjectName('command-deck-find')
+        self._command = panel.field
+        self._tabs = panel.host.tabbed_browser.widget
+        self.setObjectName('aurora-find')
         self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setFont(panel._engine.font())
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        panel._input_row.layout().addWidget(self, 0, Qt.AlignmentFlag.AlignVCenter)
-        panel._window.tabbed_browser.cur_search_match_changed.connect(self._refresh)
+        panel.host.tabbed_browser.cur_search_match_changed.connect(self._refresh)
         runtime_config.instance.changed.connect(self._config_changed)
-        self.refresh_theme()
-
-    def refresh_theme(self):
-        palette = MainWindow._zen_theme_palette
-        self.setStyleSheet(f'''
-            QLabel#command-deck-find {{
-                background: {palette['selection']}; color: {palette['foreground']};
-                border: 1px solid {palette['muted']};
-                border-left: 2px solid {palette['accent']};
-                border-radius: 5px; padding: 4px 9px;
-            }}
-        ''')
 
     def sync(self, width):
         if self._command.prefix() not in ('/', '?'):
@@ -887,14 +843,15 @@ class _FindLens(QLabel):
         return True
 
     def _refresh(self, *_args):
-        self.sync(self._panel.width())
+        if self._panel.scope == 'find':
+            self._panel._schedule()
 
     def _config_changed(self, setting):
         if setting == 'search.incremental':
             self._refresh()
 
     def dispatch(self):
-        dispatcher = self._panel._window._command_dispatcher
+        dispatcher = self._panel.host._command_dispatcher
         # Native search captures this method in its per-request callback. Route
         # only searches issued by the visible editor to the lens; :search and
         # n/N retain their normal warnings, as does non-incremental search.
@@ -925,213 +882,83 @@ _handle_search._zen_find_original = _native_handle_search
 Command._handle_search = _handle_search
 
 
-def _install_find_lens(panel):
-    command = panel._command
-    if not hasattr(command, '_zen_find_lens'):
-        command._zen_find_lens = _FindLens(panel)
-    panel._update_chips = CenteredCommandBar._update_chips.__get__(panel)
-    panel._update_chips(panel.width())
+class _Commands(MainWindow._zen_aurora_palette):
+    """Keep a single native editor per window, including across config-source."""
 
-
-class _CommandFooter(QFrame):
-    def __init__(self, panel):
-        super().__init__(panel)
-        self.setObjectName('command-deck-footer')
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setFixedHeight(_FOOTER_HEIGHT)
-        self._mode = QLabel('COMMAND', self)
-        self._mode.setAccessibleName('Command mode')
-        font = QFont(panel._command.font())
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.DemiBold)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.2)
-        self._mode.setFont(font)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(13, 0, 13, 0)
-        row.setSpacing(12)
-        row.addWidget(self._mode)
-        row.addStretch(1)
-        self._hints = []
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
-        font.setWeight(QFont.Weight.Normal)
-        for key, action in (('Tab', 'Select'), ('Enter', 'Run'), ('Esc', 'Close')):
-            group = QFrame(self)
-            layout = QHBoxLayout(group)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(5)
-            cap = QLabel(key, group)
-            cap.setObjectName('command-deck-key')
-            hint = QLabel(action, group)
-            hint.setObjectName('command-deck-key-action')
-            for label in (cap, hint):
-                label.setFont(font)
-                layout.addWidget(label)
-            self._hints.append(group)
-            row.addWidget(group, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.hide()
-
-    def refresh_theme(self, palette, base):
-        self.setStyleSheet(f'''
-            QFrame#command-deck-footer {{
-                background: {base}; border-top: 1px solid {palette['muted']};
-                border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;
-            }}
-            QLabel#command-deck-key {{
-                color: {palette['foreground']}; background: {palette['background']};
-                border: 1px solid {palette['muted']}; border-radius: 4px;
-                padding: 2px 5px;
-            }}
-            QLabel#command-deck-key-action {{ color: {palette['foreground']}; }}
-        ''')
-        tone = palette['foreground'] if palette['mode'] == 'light' else palette['accent']
-        self._mode.setStyleSheet(f'color: {tone}')
-        self._accent = QColor(palette['accent'])
-
-    def fit(self, width, has_results):
-        row = self.layout()
-        margins = row.contentsMargins()
-        free = width - margins.left() - margins.right() - self._mode.sizeHint().width()
-        # Always give the exit hint first claim on a narrow footer.
-        for index in (2, 1, 0):
-            group = self._hints[index]
-            needed = group.sizeHint().width() + row.spacing()
-            shown = (index != 0 or has_results) and free >= needed
-            group.setVisible(shown)
-            if shown:
-                free -= needed
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setPen(QPen(self._accent))
-        left = self.layout().contentsMargins().left()
-        painter.drawLine(left, 0, left + self._mode.sizeHint().width(), 0)
-        painter.end()
-
-
-def _attach_command_footer(panel):
-    if not hasattr(panel, '_footer'):
-        panel._footer = _CommandFooter(panel)
-    # Reuse the native editor and completion on config-source.
-    panel._timer.timeout.disconnect(panel._reposition)
-    panel._reposition = CenteredCommandBar._reposition.__get__(panel)
-    panel._timer.timeout.connect(panel._reposition)
-
-
-class CenteredCommandBar(QFrame):
-    def __init__(self, window, previous=None):
+    def __init__(self, window):
         super().__init__(window)
-        self.setObjectName('centered-command-panel')
-        self._window = window
-        self._command = window.status.cmd
-        self._completion = window._completion
-        self._active = False
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self._reposition)
+        window._zen_commands = self
         self.hide()
-
-        tabs = window.tabbed_browser.widget
-        self._page_area = tabs.findChild(
-            QStackedWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
-        completion_visible = not self._completion.isHidden()
-        active = previous is not None and previous._active
-        if active:
-            cursor = self._command.cursorPosition()
-            selection_start = self._command.selectionStart()
-            selection_end = self._command.selectionEnd()
-        if previous is None:
-            # Remove the native widgets from the statusbar and edge overlay.
-            self._command.show_cmd.disconnect(window.status._show_cmd_widget)
-            window.status._stack.removeWidget(self._command)
-            window.status._stack.setCurrentWidget(window.status.txt)
-            window._overlays[:] = [entry for entry in window._overlays
-                                   if entry[0] is not self._completion]
-            if self._completion.receivers(self._completion.update_geometry):
-                self._completion.update_geometry.disconnect()
-        else:
-            previous._timer.stop()
-            self._command.show_cmd.disconnect(previous._show_command)
-            self._command.hide_cmd.disconnect(previous._hide_command)
-            self._completion.update_geometry.disconnect(previous._schedule)
-            self._completion.removeEventFilter(previous)
-            window.removeEventFilter(previous)
-            window.tabbed_browser.current_tab_changed.disconnect(previous._schedule)
-
-        self._input_row = QFrame(self)
-        self._input_row.setObjectName('command-deck-input')
-        self._marker = QFrame(self._input_row)
-        self._marker.setObjectName('command-deck-marker')
-        self._marker.setFixedSize(2, 17)
-        self._engine = self._chip('command-deck-engine')
-        self._destination = self._chip('command-deck-destination')
-        self._footer = _CommandFooter(self)
+        self.scope = 'commands'
+        self.field = cmd = window.status.cmd
+        self.results = view = window._completion
         self._route = ('', '')
         self._route_text = ''
-        command_font = self._command.font()
-        if command_font.pointSizeF() > 0:
-            command_font.setPointSizeF(command_font.pointSizeF() + 2)
-        else:
-            command_font.setPixelSize(command_font.pixelSize() + 2)
-        self._command.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        row = QHBoxLayout(self._input_row)
-        row.setContentsMargins(12, 0, 12, 0)
-        row.setSpacing(7)
-        row.addWidget(self._marker, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self._command, 1)
-        row.addWidget(self._engine, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self._destination, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._command.setFont(command_font)
-        self._command.show()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.fit)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(_INSET, _INSET, _INSET, _INSET)
-        layout.setSpacing(_RESULT_GAP)
-        layout.addWidget(self._input_row)
-        layout.addWidget(self._completion)
-        _install_deck_style(self._completion)
-        self._completion.setVisible(previous is not None and completion_visible)
-        self._native_set_pattern = self._completion.set_pattern
-        self._completion.set_pattern = self._set_completion_pattern
+        cmd.show_cmd.disconnect(window.status._show_cmd_widget)
+        window.status._stack.removeWidget(cmd)
+        window.status._stack.setCurrentWidget(window.status.txt)
+        window._overlays[:] = [entry for entry in window._overlays if entry[0] is not view]
+        if view.receivers(view.update_geometry):
+            view.update_geometry.disconnect()
+        cmd.setParent(self.surface)
+        cmd.setStyleSheet('')
+        cmd.setFrame(False)
+        cmd.show()
+        view.setParent(self.surface)
+        view.setAccessibleName('Command completions')
+        view.header().setMinimumSectionSize(0)
+        view.show_commands = False
+        view.setAlternatingRowColors(False)
+        view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        view.setMouseTracking(True)
+        view.setCursor(Qt.CursorShape.PointingHandCursor)
+        view.setVerticalScrollMode(view.ScrollMode.ScrollPerPixel)
+        view.hide()
+        _install_completions(view)
+        self._native_set_pattern = view.set_pattern
+        view.set_pattern = self._set_completion_pattern
 
-        self._command.show_cmd.connect(self._show_command)
-        self._command.hide_cmd.connect(self._hide_command)
-        self._command.textChanged.connect(self._update_route)
-        self._completion.update_geometry.connect(self._schedule)
-        self._completion.installEventFilter(self)
-        self._page_area.installEventFilter(self)
+        self._engine = QLabel(self.surface)
+        self._destination = QLabel(self.surface)
+        self._lens = cmd._zen_find_lens = _FindLens(self)
+        for label in (self._engine, self._destination, self._lens):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            label.hide()
+        self._prompt = QLabel('Type a command', cmd)
+        self._prompt.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._prompt.hide()
+        self.retheme()
+        cmd.show_cmd.connect(self._show_command)
+        cmd.hide_cmd.connect(self._hide_command)
+        cmd.textChanged.connect(self._update_route)
+        view.update_geometry.connect(self._schedule)
+        view.installEventFilter(self)
+        cmd.installEventFilter(self)
+        window.installEventFilter(self)
         window.tabbed_browser.current_tab_changed.connect(self._update_route)
         runtime_config.instance.changed.connect(self._config_changed)
-        self.refresh_theme()
-        self._update_route()
-        if previous is not None:
-            previous.hide()
-            previous.setParent(None)
-            previous.deleteLater()
-            if active:
-                self._show_command()
-                # Reparenting/focusing the same native editor can deselect text.
-                if selection_start < 0:
-                    self._command.setCursorPosition(cursor)
-                else:
-                    anchor = selection_end if cursor == selection_start else selection_start
-                    self._command.setSelection(anchor, cursor - anchor)
 
-    def _chip(self, name):
-        label = QLabel(self._input_row)
-        label.setObjectName(name)
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        font = QFont(self._command.font())
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.DemiBold)
-        label.setFont(font)
-        label.hide()
-        return label
+    def retheme(self):
+        super().retheme()
+        ink = self.ink
+        self.results.setStyleSheet('')
+        self.results.viewport().setAutoFillBackground(False)
+        self.surface.setStyleSheet(f'''
+            QWidget#aurora-surface > QLabel {{ font-size: 14px; color: {ink.text}; background: {ink.key};
+                border: 1px solid {ink.rule}; border-radius: 8px; padding: 0 10px; }}
+            QWidget#aurora-surface > QLabel#aurora-find {{ color: {ink.accent}; background: {ink.selected}; }}
+        ''')
+        self._prompt.setStyleSheet(f'color: {ink.quiet}; background: transparent; font-size: 18px;')
+        self._schedule()
 
     def _set_completion_pattern(self, pattern):
         self._native_set_pattern(pattern)
-        model = self._completion.model()
+        model = self.results.model()
         if model is not None:
             labels = getattr(model, '_zen_picker_labels', None)
             if labels is not None:
@@ -1141,63 +968,55 @@ class CenteredCommandBar(QFrame):
                 model._categories[0].name = label if empty else name
                 if (getattr(model, '_zen_trail_picker', False)
                         or (empty and runtime_config.val.completion.show == 'always')):
-                    self._completion.show()
-                self._completion.viewport().update()
+                    self.results.show()
+                self.results.viewport().update()
             root = QModelIndex()
             for row in range(model.rowCount()):
                 category = model.index(row, 0)
                 empty = model.rowCount(category) == 0 and not model.canFetchMore(category)
-                self._completion.setRowHidden(row, root, empty and labels is None)
+                self.results.setRowHidden(row, root, empty and labels is None)
         self._schedule()
 
-    def refresh_theme(self):
-        palette = MainWindow._zen_theme_palette
-        base, fg = _input_background(), palette['foreground']
-        self._surface = QColor(palette['lighter_background'])
-        self._category_text = QColor(fg)
-        self._category_rule = QColor(fg)
-        self._category_rule.setAlphaF(.23)
-        self._selected = QColor(palette['selection'])
-        self._accent = QColor(palette['accent'])
-        self._outline = QColor(self._accent)
-        self._outline.setAlphaF(.52)
-        selected_fg = qconfig.get('colors.completion.item.selected.fg').name()
-        self._input_row.setStyleSheet(f'''
-            QFrame#command-deck-input {{
-                background: {base}; border: 1px solid {palette['muted']};
-                border-radius: 7px;
-            }}
-            QFrame#command-deck-marker {{
-                background: {palette['accent']}; border: none; border-radius: 1px;
-            }}
-            QLabel#command-deck-engine, QLabel#command-deck-destination {{
-                border: 1px solid {palette['muted']}; border-radius: 5px;
-                background: {palette['lighter_background']}; color: {fg};
-                padding: 3px 7px;
-            }}
-            QLabel#command-deck-engine {{
-                background: {palette['selection']};
-            }}
-        ''')
-        self._command.setStyleSheet(f'''
-            QLineEdit {{
-                background: {base}; color: {fg}; border: none; padding: 0 4px;
-                selection-background-color: {palette['selection']};
-                selection-color: {selected_fg};
-            }}
-        ''')
-        self._footer.refresh_theme(palette, base)
-        self.update()
-        self._completion.viewport().update()
-        self._schedule()
+    def _result_height(self, room):
+        return 0 if self.results.isHidden() else min(room, self.results.sizeHint().height())
 
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(self._outline))
-        painter.setBrush(self._surface)
-        painter.drawPath(_clipped_face(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 13, 9))
-        painter.end()
+    def _hints(self):
+        model = self.results.model()
+        return 'Run', not self.results.isHidden() and model is not None and model.count()
+
+    def _trailing(self):
+        if self.scope == 'find':
+            self._lens.sync(self.width())
+            return self._lens.text()
+        return self._route
+
+    def _place_controls(self, w, small):
+        end = w - (12 if small else 24)
+        if self.scope == 'find':
+            self._engine.hide()
+            self._destination.hide()
+            if not self._lens.isHidden():
+                width = self._lens.sizeHint().width()
+                end -= width
+                self._lens.setGeometry(end, self.cy - 16, width, 32)
+            return end
+        self._lens.hide()
+        for label, text in ((self._destination, self._route[1]), (self._engine, self._route[0])):
+            short = _SHORT_CHIPS.get(text, text) if small else text
+            label.setText(label.fontMetrics().elidedText(short, Qt.TextElideMode.ElideRight, min(140, w // 4)))
+            width = label.sizeHint().width()
+            visible = bool(text) and end - width > (180 if small else 300)
+            label.setVisible(visible)
+            if visible:
+                end -= width
+                label.setGeometry(end, self.cy - 16, width, 32)
+                end -= 6
+        return end
+
+    def fit(self):
+        super().fit()
+        self._prompt.setGeometry(18, 0, max(0, self.field.width() - 18), self.field.height())
+        self.update_footer()
 
     def _config_changed(self, setting):
         if setting in ('aliases', 'url.auto_search', 'url.searchengines',
@@ -1205,93 +1024,60 @@ class CenteredCommandBar(QFrame):
             self._update_route()
 
     def _update_route(self, *_args):
-        tab = self._window.tabbed_browser.widget.currentWidget()
-        self._route_text = self._command.text()
+        self._route_text = self.field.text()
+        self._prompt.setVisible(self._route_text == ':')
+        self.scope = 'find' if self.field.prefix() in ('/', '?') else 'commands'
+        self.field.setAccessibleName('Find on page' if self.scope == 'find' else 'Run a command')
+        self._route = _route(self._route_text, self.host.tabbed_browser.widget.currentWidget())
+        self._engine.setAccessibleName(self._route[0])
+        self._destination.setAccessibleName(self._route[1])
         self._schedule()
-        self._route = _route(self._route_text, tab)
-        engine, destination = self._route
-        self._engine.setAccessibleName(engine)
-        self._destination.setAccessibleName(destination)
-        self._update_chips(self.width())
 
-    def _update_chips(self, width):
-        lens = getattr(self._command, '_zen_find_lens', None)
-        if lens is not None and lens.sync(width):
-            self._engine.hide()
-            self._destination.hide()
-            return
-        for label, text in zip((self._engine, self._destination), self._route):
-            short = _SHORT_CHIPS.get(text, text) if width < 420 else text
-            short = label.fontMetrics().elidedText(
-                short, Qt.TextElideMode.ElideRight, min(132, width // 4))
-            if label.text() != short:
-                label.setText(short)
-            label.setVisible(bool(short) and width >= 235)
+    def _filter(self, scope):
+        if scope != 'commands':
+            MainWindow._zen_aurora_search(self.host.win_id, scope)
 
     def _show_command(self):
-        # Native completion deliberately blocks textChanged, then emits show_cmd.
-        if self._route_text != self._command.text():
+        # Native completion blocks textChanged, then emits show_cmd.
+        if self._route_text != self.field.text():
             self._update_route()
-            badge = getattr(self._command, '_google_badge', None)
-            if badge is not None:
-                badge.sync()
-        self._active = True
-        self._reposition()
+            self.field._google_badge.sync()
+        self.host._zen_aurora = self
+        self.fit()
         self.show()
         self.raise_()
-        self._command.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.field.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self._schedule()
 
     def _hide_command(self):
-        self._active = False
+        self.host._zen_aurora = None
         self._timer.stop()
         self.hide()
+        self._layout_key = None
+
+    def dismiss(self):
+        modeman.instance(self.host.win_id).mode_leave()
 
     def _schedule(self, *_args):
-        if self._active and not self._timer.isActive():
+        if not self.isHidden() and not self._timer.isActive():
             self._timer.start(0)
 
     def eventFilter(self, watched, event):
-        if (watched is getattr(self, '_page_area', None) and event.type() in
-                (QEvent.Type.Resize, QEvent.Type.Move)):
+        if watched is self.field and event.type() == QEvent.Type.KeyPress:
+            return self.scope_key(event)
+        if watched is self.field and event.type() == QEvent.Type.InputMethod:
+            self._prompt.setVisible(self.field.text() == ':' and not event.preeditString())
+        if watched is self.host and event.type() == QEvent.Type.Resize:
             self._schedule()
-        elif (watched is getattr(self, '_completion', None) and event.type() in
-              (QEvent.Type.Show, QEvent.Type.Hide)):
+        elif watched is self.results and event.type() == QEvent.Type.Resize and self.results.show_commands:
+            self.results.model().column_widths = _command_widths(self.results.width())
+        elif watched is self.results and event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
             self._schedule()
-        return super().eventFilter(watched, event)
+        return False
 
-    def _reposition(self):
-        if not self._active:
-            return
-        anchor = self._page_area
-        origin = anchor.mapTo(self._window, QPoint())
-        width = min(760, max(1, anchor.width() - 28))
-        row_height = max(49, self._command.fontMetrics().height() + 22)
-        head_height = row_height + 2 * _INSET
-        # Only the head sets the anchor. Results and the footer grow beneath it.
-        top = max(0, min(anchor.height() * 38 // 100 - head_height // 2,
-                         anchor.height() - head_height))
-        available = max(0, anchor.height() - top - head_height)
-        footer_height = (_FOOTER_HEIGHT if self._command.prefix() == ':'
-                         and width >= 96 and available >= _FOOTER_HEIGHT else 0)
-        self._footer.setVisible(bool(footer_height))
-        self._input_row.setFixedHeight(row_height)
-        completion_height = 0
-        if not self._completion.isHidden():
-            available = max(0, available - footer_height - _RESULT_GAP - 10)
-            completion_height = min(self._completion.sizeHint().height(), available)
-        self._completion.setFixedHeight(completion_height)
-        self.layout().setSpacing(_RESULT_GAP if completion_height else 0)
-        self.layout().setContentsMargins(_INSET, _INSET, _INSET, _INSET + footer_height)
-        height = head_height + footer_height + (completion_height + _RESULT_GAP if completion_height else 0)
-        if footer_height:
-            model = self._completion.model()
-            self._footer.fit(width - 2, bool(completion_height and model is not None and model.count()))
-            self._footer.setGeometry(1, height - footer_height - 1, width - 2, footer_height)
-        self._update_chips(width)
-        self.setGeometry(origin.x() + (anchor.width() - width) // 2, origin.y() + top,
-                         width, height)
-        self.raise_()
+    def mouseReleaseEvent(self, event):
+        if not self.surface.geometry().contains(event.position().toPoint()):
+            self.dismiss()
 
 
 def _install_google_badge(command):
@@ -1311,32 +1097,19 @@ def _install_google_badge(command):
 
 def _install(window):
     _install_closed_titles(window.tabbed_browser)
+    if not hasattr(window, '_zen_commands'):
+        _Commands(window)
+    else:
+        # An active model owns its selection and command history. Never
+        # rebuild it just because the composition or palette was reloaded.
+        _install_completions(window._completion)
+        window._zen_commands.retheme()
     _install_google_badge(window.status.cmd)
-    panel = window.findChild(QFrame, 'centered-command-panel')
-    if panel is not None and hasattr(panel, '_input_row'):
-        # Existing widgets retain their search and native editing connections.
-        _attach_command_footer(panel)
-        panel.refresh_theme = CenteredCommandBar.refresh_theme.__get__(panel)
-        _install_deck_style(window._completion)
-        _install_find_lens(panel)
-        window._completion.set_pattern = CenteredCommandBar._set_completion_pattern.__get__(panel)
-        # The active native model owns its selected row. New completion
-        # factories take effect the next time the user opens that picker.
-        _retheme(window)
-        return
-    panel = CenteredCommandBar(window, panel)
-    _install_find_lens(panel)
-    if panel._active:
-        # Migrating an old panel: let the native completer supply its model.
-        completer = window._completion.findChild(Completer)
-        completer._last_before_cursor = None
-        completer._timer.start(0)
 
 
 def _retheme(window):
-    window.findChild(QFrame, 'centered-command-panel').refresh_theme()
-    window.status.cmd._google_badge.refresh_theme()
-    window.status.cmd._zen_find_lens.refresh_theme()
+    window._zen_commands.retheme()
+    window.status.cmd._google_badge.refresh_theme(window._zen_commands.ink)
 
 
 MainWindow._zen_command_retheme = staticmethod(_retheme)
