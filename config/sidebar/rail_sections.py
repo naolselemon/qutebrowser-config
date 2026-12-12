@@ -371,4 +371,5 @@ class _StationControls:
             widget.deleteLater()
 
 
+MainWindow._zen_space_menu = _SpaceMenu
 MainWindow._zen_rail_sections = _StationControls

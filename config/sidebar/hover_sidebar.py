@@ -212,11 +212,15 @@ class _HoverSidebar(QObject):
             self.leave_delay.start(_LEAVE_MS)
 
     def _dismiss(self):
+        if getattr(self.bar, '_zen_space_picker', None) is not None:
+            return
         self.held = False
         self.leave_delay.stop()
         self._slide(False)
 
     def _timeout(self):
+        if getattr(self.bar, '_zen_space_picker', None) is not None:
+            return
         if self.side is None:
             self.bar.maybe_hide()
         elif not self.held:
