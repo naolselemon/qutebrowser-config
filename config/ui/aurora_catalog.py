@@ -3,100 +3,55 @@
 from collections import namedtuple
 from itertools import chain, islice, zip_longest
 import re
-import time
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
-from qutebrowser.browser import history
 from qutebrowser.config import config as runtime_config
 from qutebrowser.mainwindow.mainwindow import MainWindow
-from qutebrowser.misc import sql
 from qutebrowser.qt import sip
 from qutebrowser.qt.core import QUrl
-from qutebrowser.utils import message, objreg, urlutils
+from qutebrowser.utils import objreg, urlutils
+
+from aurora_search.index import Query
+from aurora_search.sources import Library
 
 
 _Page = namedtuple('Page', 'kind title url detail icon tab win_id', defaults=(None, None, None))
-_ENCODED = QUrl.UrlFormattingOption.RemovePassword | QUrl.ComponentFormattingOption.FullyEncoded
 _ROOT = re.compile(r'^(https?://[^/?#]+)(?=[?#]|$)')
 _HISTORY_ROWS = 256
+_SOURCE_BONUS = {'tab': 4, 'bookmark': 2, 'quickmark': 2}
 
 
-def _rank(title, address, query, words):
-    if not words:
-        return 0
-    title = title.casefold()
-    url = address.casefold()
-    if title == query or url == query:
-        return 0
-    if title.startswith(query) or url.partition('://')[-1].removeprefix('www.').startswith(query):
-        return 1
-    if '%' in url:
-        url += ' ' + unquote(address).casefold()
-    if query in title or query in url:
-        return 2
-    if len(words) > 1 and all(word in title or word in url for word in words):
-        return 3
-    return None
+def _score(rank, kind, doc, store):
+    bonus = _SOURCE_BONUS[kind]
+    if store is not None:
+        key = QUrl(doc.url).toString()
+        if visit := store.pages.index.docs.get(key):
+            weight, recent, _, _ = store.pages.priority[visit]
+            return rank, weight - bonus, recent
+    return rank, -bonus, 0
 
 
-def _tabs(window, query, words):
+def _tabs(window, query, store):
     # Prefer this window on ties. Retain the widget, never the transient index.
     for peer in sorted(objreg.window_registry.values(), key=lambda w: w is not window):
         if sip.isdeleted(peer) or peer.is_private != window.is_private or peer.tabbed_browser.is_shutting_down:
             continue
         tabs = peer.tabbed_browser.widget
-        for index in range(tabs.count()):
-            tab = tabs.widget(index)
-            if tab.pending_removal:
-                continue
-            url = peer._zen_tab_restore_url(tab)
-            if url is None:
-                url = tab.url()
-            address = url.toString(_ENCODED)
-            title = tabs.page_title(index) or url.fileName() or url.host() or 'Untitled tab'
-            rank = _rank(title, address, query, words)
-            if rank is not None:
-                icon = peer._zen_tab_logo(tab, tabs.tabIcon(index))
-                yield rank, _Page('tab', title, address, 'Switch to tab', icon, tab, peer.win_id)
+        for index, rank, doc in peer._zen_aurora_tabs.matches(query):
+            icon = peer._zen_tab_logo(doc.key, tabs.tabIcon(index))
+            page = _Page('tab', doc.title, doc.url, 'Switch to tab', icon, doc.key, peer.win_id)
+            yield _score(rank, 'tab', doc, store), page
 
 
-def _marks(query, words):
-    for kind in ('bookmark', 'quickmark'):
-        marks = objreg.get(kind + '-manager').marks
-        for key, value in reversed(marks.items()):
-            address, title = (key, value) if kind == 'bookmark' else (value, key)
-            rank = _rank(title, address, query, words)
-            if rank is None:
-                continue
-            url = QUrl.fromUserInput(address)
-            if url.isValid():
-                yield rank, _Page(kind, title or url.host() or address, url.toString(_ENCODED), kind.title())
+def _marks(query, store):
+    for marks in MainWindow._zen_aurora_library.marks:
+        for rank, doc in marks.matches(query):
+            page = _Page(marks.kind, doc.title, doc.url, marks.kind.title())
+            yield _score(rank, marks.kind, doc, store), page
 
 
 def _limit(setting, maximum):
     return maximum if setting < 0 else min(setting, maximum)
-
-
-def _entries(maximum, needle=''):
-    size = _limit(runtime_config.val.completion.web_history.max_items, maximum)
-    if not size:
-        return
-    # Use qute's indexed, exclusion-aware, non-redirect table. Bound the window
-    # *before* filtering: even a miss must not walk a whole profile on each key.
-    store = history.web_history
-    try:
-        if needle:
-            yield from store.database.query('''
-                SELECT url, title, last_atime FROM (
-                    SELECT url, title, last_atime FROM CompletionHistory
-                    ORDER BY last_atime DESC LIMIT :size
-                ) WHERE instr(lower(url), :term) OR instr(lower(title), :term)
-            ''').run(size=size, term=needle)
-        else:
-            yield from store.completion.select('last_atime', 'desc', limit=size)
-    except sql.KnownError as error:
-        # An unavailable history database must not prevent switching tabs.
-        message.error('Could not read history: ' + error.text())
 
 
 def _age(seconds):
@@ -107,18 +62,23 @@ def _age(seconds):
     return 'Just now'
 
 
-def _history(query, words):
-    # SQLite's lower() is ASCII-only. Prefilter on one literal, then match
-    # the remaining words and encoded/decoded forms with Python casefold.
-    needle = max((w for w in words if w.isascii() and '%' not in w), key=len, default='')
-    now = int(time.time())
-    for entry in _entries(8192 if words else _HISTORY_ROWS, needle):
-        url = QUrl(entry.url)
-        address = url.toString(_ENCODED)
-        rank = _rank(entry.title, address, query, words)
-        if rank is not None:
-            title = entry.title or url.host() or entry.url
-            yield rank, _Page('history', title, address, _age(now - entry.last_atime))
+def _history(query, store):
+    pages = store.pages
+    if not query.text:
+        for stamp, _, url in islice(pages.order, _HISTORY_ROWS):
+            doc = pages.index.docs[url]
+            yield (0, 0, stamp), _Page('history', doc.title, doc.url, _age(store.now + stamp))
+        return
+
+    # Rank first, then truncate. No scoring of weaker tiers once the display
+    # limit is filled. Native rowid breaks ties between visits in one second.
+    remaining = _HISTORY_ROWS
+    for rank, group in pages.index.bands(query):
+        for bonus, stamp, _, doc in pages.best(group, remaining):
+            yield (rank, bonus, stamp), _Page('history', doc.title, doc.url, _age(store.now + stamp))
+        remaining -= min(remaining, len(group))
+        if not remaining:
+            break
 
 
 _OPEN = re.compile(r'^:open\s+(?:(?:--(?:related|bg|tab|window|secure)|-[rbtws]+)\s+)*')
@@ -164,8 +124,11 @@ def _search_urls(template):
                 if v in ('{}', '{0}', '{quoted}', '{semiquoted}', '{unquoted}')), None)
     if not key or not target.netloc:
         return
-    for entry in _entries(256, target.netloc.lower()):
-        url = urlsplit(entry.url)
+    store = MainWindow._zen_aurora_library.history.ready()
+    for _, _, raw in islice(store.pages.order, _HISTORY_ROWS):
+        if target.netloc not in raw:
+            continue
+        url = urlsplit(raw)
         if (url.scheme == target.scheme and url.netloc == target.netloc
                 and (url.path or '/') == (target.path or '/')):
             for name, term in parse_qsl(url.query):
@@ -177,24 +140,44 @@ class _Catalog:
     def __init__(self, window):
         self.window = window
 
-    def pages(self, query, scope):
-        query = query.strip().casefold()
-        words = query.split()
+    def pages(self, query, scope, *, use_history=True):
+        query = Query(query)
+        store = None
+        if use_history and not self.window.is_private:
+            store = MainWindow._zen_aurora_library.history.ready()
+        activity = store if query.text else None
         sources = []
         if scope in ('tabs', 'all'):
-            sources.append(_tabs(self.window, query, words))
+            sources.append(_tabs(self.window, query, activity))
         if scope in ('bookmarks', 'all'):
-            sources.append(_marks(query, words))
-        if scope in ('history', 'all') and not self.window.is_private:
-            sources.append(islice(_history(query, words), _HISTORY_ROWS))
+            sources.append(_marks(query, activity))
+        if scope in ('history', 'all') and store is not None:
+            sources.append(_history(query, store))
 
+        if query.text:
+            ranked, targets = [], {}
+            for score, page in chain.from_iterable(sources):
+                if scope == 'all' and page.url:
+                    # Keep the live tab action, but let an exact bookmark or
+                    # history alias improve the same destination's placement.
+                    key = _ROOT.sub(r'\1/', page.url)
+                    if key in targets:
+                        index = targets[key]
+                        old, action = ranked[index]
+                        if score[0] < old[0]:
+                            ranked[index] = ((score[0], *old[1:]), action)
+                        continue
+                    targets[key] = len(ranked)
+                ranked.append((score, page))
+            ranked.sort(key=lambda item: item[0])
+            return [page for _, page in ranked]
+
+        # With no query, keep the overview in tab, saved and recent order.
         groups, seen = [], set()
         for source in sources:
             group = []
-            ranked = sorted(source, key=lambda item: item[0]) if words else source
-            for _, page in ranked:
+            for _, page in source:
                 if scope == 'all' and page.url:
-                    # A typed host and its navigated root have the same target.
                     key = _ROOT.sub(r'\1/', page.url)
                     if key in seen:
                         continue
@@ -226,4 +209,18 @@ class _Catalog:
         return result
 
 
+def _install(window):
+    if MainWindow._zen_aurora_library is None:
+        MainWindow._zen_aurora_library = Library()
+    MainWindow._zen_aurora_library.install(window)
+
+
+_previous = getattr(MainWindow, '_zen_aurora_library', None)
+if _previous is not None:
+    _previous.dispose()
+del _previous
+MainWindow._zen_aurora_library = None
 MainWindow._zen_aurora_catalog = _Catalog
+MainWindow._zen_aurora_install = staticmethod(_install)
+for _window in tuple(objreg.window_registry.values()):
+    _install(_window)

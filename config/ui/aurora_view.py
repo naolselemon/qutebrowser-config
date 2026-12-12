@@ -3,9 +3,9 @@ from functools import lru_cache, partial
 
 from qutebrowser.mainwindow.mainwindow import MainWindow
 from qutebrowser.qt.core import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt, QUrl
-from qutebrowser.qt.gui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from qutebrowser.qt.gui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from qutebrowser.qt.widgets import (
-    QFrame, QLineEdit, QListView, QStyle, QStyledItemDelegate, QToolButton, QWidget,
+    QAbstractItemView, QFrame, QLineEdit, QListView, QStyle, QStyledItemDelegate, QToolButton, QWidget,
 )
 
 
@@ -14,8 +14,11 @@ _SCOPES = (('all', 'All', 'squares-four-fill'), ('tabs', 'Open tabs', 'browsers'
            ('commands', 'Commands', 'terminal-window'))
 _ROW = 46
 _HEIGHTS = {'heading': 38, 'search': 52, 'open': 52}
+_NORMAL_SIZE = QSize(0, _ROW)
+_SIZES = {kind: QSize(0, height) for kind, height in _HEIGHTS.items()}
 _MAX_RESULTS = 320
 _FOOTER = 51
+_ENTER_INSET = 223
 _GLYPHS = {'tab': 'browsers', 'bookmark': 'bookmark-simple', 'quickmark': 'star',
            'history': 'clock-counter-clockwise', 'recent': 'clock-counter-clockwise',
            'suggestion': 'magnifying-glass', 'search': 'magnifying-glass', 'open': 'arrow-square-out'}
@@ -111,23 +114,21 @@ def _key(p, x, y, width, label, ink, active=False):
     return x + width
 
 
-@lru_cache(maxsize=1)
-def _ribbon():
+@lru_cache(maxsize=4)
+def _ribbon(accent, dpr):
+    # Rasterize the decorative paths once, independent of the user's text.
+    image = QPixmap(round(400 * dpr), round(52 * dpr))
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(-388, -144)
     lines = QPainterPath()
     for n in range(21):
         t = n / 20
         lines.moveTo(390, 185 + 24 * t)
         lines.cubicTo(455, 188 + 30 * t, 462 + 38 * t, 148 + 58 * t, 535, 171 + 14 * t)
         lines.cubicTo(633, 212 - 17 * t, 626 - 17 * t, 110 - 16 * t, 760, 191 + 65 * t)
-    return lines
-
-
-def _wave(p, rect, accent, space):
-    p.save()
-    p.setClipRect(rect.adjusted(0, 1, 0, -1), Qt.ClipOperation.IntersectClip)
-    p.translate(rect.right() + 15, rect.top() - 144)
-    p.scale(min(1, space / 390), 1)
-    p.translate(-788, 0)
     glint = QLinearGradient(398, 0, 737, 0)
     for pos, alpha in ((0, 0), (.19, 16), (.6, 80), (1, 0)):
         color = QColor(accent)
@@ -135,8 +136,46 @@ def _wave(p, rect, accent, space):
         glint.setColorAt(pos, color)
     p.setPen(QPen(glint, .7))
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(_ribbon())
+    p.drawPath(lines)
+    p.end()
+    return image
+
+
+def _wave(p, rect, accent, space):
+    p.save()
+    p.setClipRect(rect.adjusted(0, 1, 0, -1), Qt.ClipOperation.IntersectClip)
+    p.translate(rect.right() + 15, rect.top())
+    p.scale(min(1, space / 390), 1)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.drawPixmap(-400, 0, _ribbon(accent, p.device().devicePixelRatioF()))
     p.restore()
+
+
+@lru_cache(maxsize=2)
+def _plate(w, h, ink, dpr):
+    # Only cache the two most recent frame sizes, never text or page content.
+    image = QPixmap(round((w + 56) * dpr), round((h + 56) * dpr))
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(28, 21)
+    p.setPen(Qt.PenStyle.NoPen)
+    # The opaque frame covers the center. Blend the nested rounded rectangles
+    # only along the exposed edges and corners, not 28 times under every row.
+    p.save()
+    edge = QRegion(-28, -21, w + 56, h + 56)
+    if w > 44 and h > 44:
+        edge -= QRegion(22, 1, w - 44, h - 2)
+        edge -= QRegion(1, 22, w - 2, h - 44)
+    p.setClipRegion(edge, Qt.ClipOperation.IntersectClip)
+    for i in range(28, 0, -1):
+        p.setBrush(QColor(2, 5, 12, 1 + (28 - i) // 3))
+        p.drawRoundedRect(QRectF(-i, 7 - i, w + i * 2, h + i * 2), 23 + i, 23 + i)
+    p.restore()
+    clip = _frame(p, QRect(0, 0, w, h), ink, 22, outline=False)
+    p.end()
+    return image, clip
 
 
 class _Rows(QAbstractListModel):
@@ -162,10 +201,44 @@ class _Rows(QAbstractListModel):
             return Qt.ItemFlag.NoItemFlags
         return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
 
+    @staticmethod
+    def _unchanged(a, b):
+        if a == b:
+            return True
+        # tabIcon() may return a new QIcon wrapper for the same image.
+        return (a.kind == b.kind == 'tab' and a.tab is b.tab and a.title == b.title
+                and a.url == b.url and a.detail == b.detail and a.icon.cacheKey() == b.icon.cacheKey())
+
     def replace(self, items):
-        self.beginResetModel()
+        # Reset only when row geometry or selectability changes. A reset
+        # discards the selection and makes Qt lay out every result again.
+        old = self.items
+        if len(old) != len(items) or any(
+                a.kind != b.kind and (a.kind in _INERT or b.kind in _INERT or
+                                      _HEIGHTS.get(a.kind) != _HEIGHTS.get(b.kind))
+                for a, b in zip(old, items)):
+            self.beginResetModel()
+            self.items = items
+            self.endResetModel()
+            return
         self.items = items
-        self.endResetModel()
+        first = None
+        for row, (a, b) in enumerate(zip(old, items)):
+            if not self._unchanged(a, b):
+                if first is None:
+                    first = row
+            elif first is not None:
+                self.dataChanged.emit(self.index(first), self.index(row - 1))
+                first = None
+        if first is not None:
+            self.dataChanged.emit(self.index(first), self.index(len(items) - 1))
+
+
+class _Results(QListView):
+    def dataChanged(self, first, last, roles):
+        # QListView schedules a full layout even for a text-only edit. _Rows
+        # resets on size changes, so only the standard item repaint is needed.
+        QAbstractItemView.dataChanged(self, first, last, roles)
 
 
 class _ResultPainter(QStyledItemDelegate):
@@ -182,7 +255,7 @@ class _ResultPainter(QStyledItemDelegate):
         self.regular_metrics = QFontMetrics(self.regular)
 
     def sizeHint(self, option, index):
-        return QSize(0, _HEIGHTS.get(index.model().items[index.row()].kind, _ROW))
+        return _SIZES.get(self.panel.model.items[index.row()].kind, _NORMAL_SIZE)
 
     def paint(self, p, option, index):
         p.save()
@@ -316,6 +389,7 @@ class _Palette(QWidget):
 
     def retheme(self):
         self._layout_key = None
+        self._painted_hints = None
         ink = self.ink = _Ink()
         self.setStyleSheet(f'''
             QLineEdit, QToolButton, QListView, QTreeView {{ background: transparent; border: none;
@@ -363,17 +437,25 @@ class _Palette(QWidget):
         height = 0 if find else self._result_height(room)
         # Most edits change only the rows. Leave the editor and controls alone
         # so they keep their caret, horizontal offset and focus while typing.
-        layout_key = (self.size(), self.scope, self._trailing(), height)
-        if layout_key == self._layout_key:
+        layout_key = (self.scope, self.size(), self._trailing(), height)
+        previous = self._layout_key
+        if layout_key == previous:
             return
         self._layout_key = layout_key
+        old = self.surface.geometry()
         h = self.head + (height + 23 if height else 0) + self.foot
         self.surface.setGeometry((self.width() - w) // 2, top, w, h)
+        self.results.setGeometry(14, self.head + 12, max(1, w - 28), height)
+        if previous and (previous[0] == 'find') != find:
+            self.update()  # The dimming layer changes across the whole window.
+        else:
+            self.update(old.united(self.surface.geometry()).adjusted(-28, -21, 28, 35))
+        if previous and previous[:-1] == layout_key[:-1]:
+            return
         start = 74 if small else 106
         end = self._place_controls(w, small)
         self.field.setGeometry(start, self.cy - 22, max(1, end - start - 10), 44)
         self.field.setFont(_font(self.font(), 19 if small else 24, QFont.Weight.Medium))
-        self.results.setGeometry(14, self.head + 12, max(1, w - 28), height)
         left = 8 if small else 19
         labels = w >= 640
         for scope, label, icon in _SCOPES:
@@ -388,10 +470,17 @@ class _Palette(QWidget):
             bw = b.fontMetrics().horizontalAdvance(label) + 46 if b.text() else min(47, (w - 16) // len(_SCOPES))
             b.setGeometry(left, self.head - 41, bw, 34)
             left += bw + (0 if small else 8)
-        self.update()
 
     def update_footer(self):
+        if not self.foot:
+            return
+        hints = self._hints()
+        if hints == self._painted_hints:
+            return
         rect = self.surface.geometry()
+        if self._painted_hints and hints[1] == self._painted_hints[1]:
+            # Only the Enter action changed, not Tab navigation or Esc.
+            rect.setLeft(rect.right() - _ENTER_INSET)
         self.update(rect.left(), rect.bottom() - self.foot, rect.width(), self.foot + 1)
 
     def paintEvent(self, event):
@@ -400,32 +489,39 @@ class _Palette(QWidget):
         if self.scope != 'find':
             p.fillRect(event.rect(), QColor(3, 9, 20, 94))
         rect = self.surface.geometry()
+        dirty = event.region()
+        if not dirty.intersects(rect.adjusted(-28, -21, 28, 35)):
+            p.end()
+            return
         p.translate(rect.topLeft())
         ink = self.ink
         w, h = rect.width(), rect.height()
-        p.setPen(Qt.PenStyle.NoPen)
-        for i in range(28, 0, -1):
-            p.setBrush(QColor(2, 5, 12, 1 + (28 - i) // 3))
-            p.drawRoundedRect(QRectF(-i, 7 - i, w + i * 2, h + i * 2), 23 + i, 23 + i)
-        clip = _frame(p, self.surface.rect(), ink, 22, outline=False)
-        p.setClipPath(clip)
-        p.setPen(QColor(ink.rule))
-        if self.scope != 'find':
-            p.drawLine(0, self.head, w, self.head)
-            b = self.filters[self.scope]
-            p.fillRect(b.x() + 8, self.head - 2, b.width() - 16, 3, QColor(ink.accent))
-        cy = self.cy
-        if self.scope in ('commands', 'find'):
-            _glyph(p, 'terminal-window' if self.scope == 'commands' else 'magnifying-glass',
-                   36 if w < 540 else 48, cy, 28, ink.accent)
-        x = self.field.x() - (9 if w < 540 else 19)
-        p.drawLine(x, cy - 14, x, cy + 14)
-        if self.foot:
+        image, clip = _plate(w, h, ink, self.devicePixelRatioF())
+        p.drawPixmap(-28, -21, image)
+        header = (dirty.intersects(QRect(rect.left(), rect.top(), self.field.x(), self.cy * 2))
+                  or dirty.intersects(QRect(rect.left(), rect.top() + self.head - 3, w, 5)))
+        footer = self.foot and dirty.intersects(QRect(rect.left(), rect.bottom() - self.foot, w, self.foot + 1))
+        if header or footer:
+            p.setClipPath(clip)
+        if header:
+            p.setPen(QColor(ink.rule))
+            if self.scope != 'find':
+                p.drawLine(0, self.head, w, self.head)
+                b = self.filters[self.scope]
+                p.fillRect(b.x() + 8, self.head - 2, b.width() - 16, 3, QColor(ink.accent))
+            cy = self.cy
+            if self.scope in ('commands', 'find'):
+                _glyph(p, 'terminal-window' if self.scope == 'commands' else 'magnifying-glass',
+                       36 if w < 540 else 48, cy, 28, ink.accent)
+            x = self.field.x() - (9 if w < 540 else 19)
+            p.drawLine(x, cy - 14, x, cy + 14)
+        if footer:
             self._footer(p, w, h)
-        p.setClipping(False)
-        p.setPen(QColor(ink.rim))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(clip)
+        if not rect.adjusted(2, 22, -2, -22).contains(event.rect()):
+            p.setClipping(False)
+            p.setPen(QColor(ink.rim))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip)
         p.end()
 
     def _footer(self, p, w, h):
@@ -443,13 +539,13 @@ class _Palette(QWidget):
             p.drawText(QRect(end, cy - 16, 80, 32), _ALIGN, action)
             return end + p.fontMetrics().horizontalAdvance(action) + 22
 
-        action, choices = self._hints()
+        action, choices = self._painted_hints = self._hints()
         if choices and w >= 350:
             end = hint(25, 'Tab', 36, 'Next')
             if w >= 515:
                 hint(_key(p, end, cy, 24, '@arrow-fat-up', ink) + 4, 'Tab', 36, 'Previous')
         if action:
-            hint(w - 223, 'Enter', 45, action)
+            hint(w - _ENTER_INSET, 'Enter', 45, action)
         hint(w - 105, 'Esc', 33, 'Close')
 
 
@@ -462,7 +558,7 @@ class _View(_Palette):
         self.field.setFrame(False)
         self.engine_button = self._button('Search engine', 'Alt+E', _Selector)
         self.destination_button = self._button('Open in', 'Alt+D', _Selector)
-        self.results = QListView(self.surface)
+        self.results = _Results(self.surface)
         self.results.setAccessibleName('Search results')
         self.results.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.results.setFrameShape(QFrame.Shape.NoFrame)

@@ -32,6 +32,7 @@ def _connect_signals(window):
     MainWindow._zen_sound_install(window)
     MainWindow._zen_splits_install(window)
     MainWindow._zen_reload_install(window)
+    MainWindow._zen_aurora_install(window)
     MainWindow._zen_command_install(window)
 
     # The native constructor already created the toast stack via MessageView;
